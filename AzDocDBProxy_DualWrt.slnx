@@ -1,0 +1,18 @@
+<Solution>
+  <Folder Name="/bench/" />
+  <Folder Name="/src/">
+    <Project Path="src/AzDocDBProxy_DualWrt.Core/AzDocDBProxy_DualWrt.Core.csproj" />
+    <Project Path="src/AzDocDBProxy_DualWrt.Mirror.Blob/AzDocDBProxy_DualWrt.Mirror.Blob.csproj" />
+    <Project Path="src/AzDocDBProxy_DualWrt.Worker/AzDocDBProxy_DualWrt.Worker.csproj" />
+    <Project Path="src/AzDocDBProxy_DualWrt/AzDocDBProxy_DualWrt.csproj" />
+  </Folder>
+  <Folder Name="/test/">
+    <Project Path="test/AzDocDBProxy_DualWrt.IntegrationTests/AzDocDBProxy_DualWrt.IntegrationTests.csproj" />
+    <Project Path="test/AzDocDBProxy_DualWrt.UnitTests/AzDocDBProxy_DualWrt.UnitTests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/AzDocDBProxy_DualWrt.BlobLoad/AzDocDBProxy_DualWrt.BlobLoad.csproj" />
+    <Project Path="tools/AzDocDBProxy_DualWrt.BlobLogPoc/AzDocDBProxy_DualWrt.BlobLogPoc.csproj" />
+    <Project Path="tools/AzDocDBProxy_DualWrt.Replay/AzDocDBProxy_DualWrt.Replay.csproj" />
+  </Folder>
+</Solution>

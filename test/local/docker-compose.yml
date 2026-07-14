@@ -1,0 +1,57 @@
+# Local end-to-end stack for the DocumentDB dual-write proxy.
+#
+# Services:
+#   primary-mongo   → the "primary" backend the proxy forwards live traffic to.
+#                     Exposed on host port 27018.
+#   secondary-mongo → the dual-write target the worker drains blob-log envelopes into.
+#                     Exposed on host port 27019.
+#   azurite         → local Azure Storage emulator; the blob-log transport lives here.
+#                     Blob endpoint on host port 10000.
+#
+# The proxy and worker run on the HOST (not in this compose file) so you can attach a
+# debugger / hot-reload without container rebuilds. See test/local/README.md.
+#
+# All Mongo instances are auth-less on purpose (dev only).
+
+services:
+  primary-mongo:
+    image: mongo:7
+    container_name: dwp-primary-mongo
+    command: ["mongod", "--bind_ip_all"]
+    ports:
+      - "27018:27017"
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.runCommand({ ping: 1 }).ok"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  secondary-mongo:
+    image: mongo:7
+    container_name: dwp-secondary-mongo
+    command: ["mongod", "--bind_ip_all"]
+    ports:
+      - "27019:27017"
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.runCommand({ ping: 1 }).ok"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:latest
+    container_name: dwp-azurite
+    # Blob-only is all the proxy/worker need. --skipApiVersionCheck avoids surprises when
+    # the Azure SDK we ship is newer than the emulator's known API set.
+    command: ["azurite-blob", "--blobHost", "0.0.0.0", "--skipApiVersionCheck"]
+    ports:
+      - "10000:10000"
+    healthcheck:
+      # Azurite has no built-in health endpoint; a TCP-accept on 10000 is sufficient.
+      test: ["CMD-SHELL", "node -e \"require('net').createConnection(10000,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))\""]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 3s

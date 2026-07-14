@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>dwp-blob-load</AssemblyName>
+    <RootNamespace>AzDocDBProxy_DualWrt.BlobLoad</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Tool: relaxed posture (no AOT, no trim, no warnings-as-errors), same as BlobLogPoc. -->
+    <PublishAot>false</PublishAot>
+    <IsAotCompatible>false</IsAotCompatible>
+    <IsTrimmable>false</IsTrimmable>
+    <EnableTrimAnalyzer>false</EnableTrimAnalyzer>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <NoWarn>$(NoWarn);CA1303;CA1031;CA1305;CA1812;CA1848;CA2007;CA1859;CA1873;CA1068;CA1822;IDE0290;IDE0008;IDE0011</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\AzDocDBProxy_DualWrt.Mirror.Blob\AzDocDBProxy_DualWrt.Mirror.Blob.csproj" />
+    <!-- Reference Worker to reuse MongoBulkMirrorApplier + MongoIdempotencyProbe + WorkerMongoOptions
+         for the optional 'apply-mode mongo' path (writes envelopes to DocumentDB instead of dropping). -->
+    <ProjectReference Include="..\..\src\AzDocDBProxy_DualWrt.Worker\AzDocDBProxy_DualWrt.Worker.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Logging.Console" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,307 @@
+# ----------------------------------------------------------------------------
+# AzDocDBProxy_DualWrt - kubernetes manifests for the AKS deployment.
+#
+# Applied by deploy-to-aks.ps1 after infra bicep + image build. Placeholders
+# of the form __TOKEN__ are substituted by the script before kubectl apply.
+#
+# Style parity with deploy/ACA/aca_main.bicep:
+#   * Namespace           : __K8S_NAMESPACE__
+#   * ServiceAccount      : __SERVICE_ACCOUNT_NAME__ (workload identity)
+#   * Deployment (proxy)  : __PROXY_APP_NAME__      (image __ACR_LOGIN_SERVER__/dwp-proxy:__IMAGE_TAG__)
+#   * Service   (proxy)   : __PROXY_APP_NAME__      (TCP :27017 via Azure SLB)
+#   * Deployment (worker) : __WORKER_APP_NAME__     (image __ACR_LOGIN_SERVER__/dwp-worker:__IMAGE_TAG__)
+#   * Secret              : __SECONDARY_SECRET_NAME__ (Mongo__Uri for worker)
+# ----------------------------------------------------------------------------
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: __K8S_NAMESPACE__
+  labels:
+    app.kubernetes.io/part-of: AzDocDBProxy_DualWrt
+    azure.workload.identity/use: "true"
+---
+# ServiceAccount bound to the shared UAMI via workload identity. The federated
+# credential on the UAMI subjects "system:serviceaccount:__K8S_NAMESPACE__:__SERVICE_ACCOUNT_NAME__".
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: __SERVICE_ACCOUNT_NAME__
+  namespace: __K8S_NAMESPACE__
+  annotations:
+    azure.workload.identity/client-id: __SHARED_MI_CLIENT_ID__
+  labels:
+    azure.workload.identity/use: "true"
+---
+# k8s Secret holds the SECONDARY DocumentDB Mongo connection string. Value is
+# populated by the deploy script (not stored in this file). Env-injected into
+# the worker pod as Mongo__Uri via secretKeyRef.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: __SECONDARY_SECRET_NAME__
+  namespace: __K8S_NAMESPACE__
+type: Opaque
+stringData:
+  connectionString: "__SECONDARY_DOCDB_CONNSTR__"
+---
+# Runtime switchover control for the in-place migration flip (Step 3). Mounted
+# read-only into the proxy at /etc/dwp/runtime/switchover.json and read via
+# IOptionsMonitor (reloadOnChange). This file is the HIGHEST-precedence config
+# source, so it overrides the Backends__ / BlobMirror__ env vars on the pod.
+#
+#   Backends.PrimaryWrite.ForwardEndpoint : the cluster NEW sessions dial. Absent
+#                            here at deploy => the env value (source) is used.
+#   BlobMirror.Enabled     : gates DATA writes to the secondary (reverse mirror).
+#
+# Triggering the flip = kubectl-apply this ConfigMap with PrimaryWrite pointed at
+# DocumentDB and Enabled=true (see trigger-switchover.ps1). No pod restart: the
+# kubelet refreshes the mounted file (~60-90s) and IOptionsMonitor reloads it.
+# Existing sessions keep their upstream socket and drain; new sessions land on the
+# new primary.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: __PROXY_APP_NAME__-runtime
+  namespace: __K8S_NAMESPACE__
+  labels:
+    app: __PROXY_APP_NAME__
+data:
+  switchover.json: |
+    {
+      "BlobMirror": { "Enabled": __RUNTIME_MIRROR_ENABLED__ }
+    }
+---
+# Headless Service required by the proxy StatefulSet. clusterIP: None -> DNS
+# only, no VIP. Not used for ingress; exists solely to give the StatefulSet
+# stable network identity (pod-0..N-1.<headless>.<ns>.svc.cluster.local).
+apiVersion: v1
+kind: Service
+metadata:
+  name: __PROXY_APP_NAME__-headless
+  namespace: __K8S_NAMESPACE__
+  labels:
+    app: __PROXY_APP_NAME__
+spec:
+  clusterIP: None
+  selector:
+    app: __PROXY_APP_NAME__
+  ports:
+    - name: mongo
+      protocol: TCP
+      port: 27017
+      targetPort: 27017
+---
+# Proxy StatefulSet. Mongo-wire TCP proxy that tees writes to the blob-log.
+# StatefulSet (not Deployment) so pod names are stable ordinals
+# (__PROXY_APP_NAME__-0..N-1). BlobMirror__ReplicaId is derived from
+# metadata.name, so stable pod names => stable blob-log folder names =>
+# rolling updates reuse the same folder (no orphaned folders on rollout).
+# podManagementPolicy: Parallel matches Deployment-style concurrent pod
+# lifecycle (default OrderedReady would start/stop one pod at a time).
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: __PROXY_APP_NAME__
+  namespace: __K8S_NAMESPACE__
+  labels:
+    app: __PROXY_APP_NAME__
+spec:
+  replicas: __PROXY_REPLICAS__
+  serviceName: __PROXY_APP_NAME__-headless
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: __PROXY_APP_NAME__
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app: __PROXY_APP_NAME__
+        azure.workload.identity/use: "true"
+    spec:
+      serviceAccountName: __SERVICE_ACCOUNT_NAME__
+      nodeSelector:
+        workload: dwp
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: __PROXY_APP_NAME__
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: proxy
+          image: __ACR_LOGIN_SERVER__/dwp-proxy:__IMAGE_TAG__
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: mongo
+              containerPort: 27017
+              protocol: TCP
+          resources:
+            requests: { cpu: "__PROXY_CPU__", memory: "__PROXY_MEMORY__" }
+            limits:   { cpu: "__PROXY_CPU__", memory: "__PROXY_MEMORY__" }
+          env:
+            - { name: DOTNET_ENVIRONMENT,                        value: "Production" }
+            - { name: ASPNETCORE_ENVIRONMENT,                    value: "Production" }
+            # Runtime switchover control file (mounted ConfigMap, reloadOnChange).
+            # Highest-precedence config source — overrides the Backends__/BlobMirror__
+            # env vars below so the in-place flip can be triggered without a pod restart.
+            - { name: DWP_RUNTIME_CONFIG_FILE,                   value: "/etc/dwp/runtime/switchover.json" }
+            # Force .NET's POLLING file watcher. A Kubernetes ConfigMap volume updates by
+            # atomically swapping the `..data` symlink — it never touches the leaf file
+            # `switchover.json`, so the default inotify watch on that leaf never fires and
+            # reloadOnChange misses the flip. Polling resolves the symlink and checks the
+            # target's mtime (~4s), so the in-place Step 3 cutover actually reloads without a
+            # pod restart. Without this the mirror gate stays CLOSED after trigger-switchover.
+            - { name: DOTNET_USE_POLLING_FILE_WATCHER,           value: "true" }
+            - { name: Listener__BindAddress,                     value: "0.0.0.0" }
+            - { name: Listener__Port,                            value: "27017" }
+            - { name: Backends__PrimaryWrite__ForwardEndpoint,   value: "__PRIMARY_FQDN__" }
+            - { name: Backends__PrimaryWrite__UseSrv,            value: "true" }
+            - { name: Backends__PrimaryWrite__UseTls,            value: "true" }
+            - { name: Backends__PrimaryWrite__TlsServerName,     value: "__PRIMARY_TLS_SNI__" }
+            - { name: Backends__PrimaryWrite__ConnectTimeoutMs,  value: "15000" }
+            - { name: Router__UnknownCommandPolicy,              value: "PassThrough" }
+            - { name: BlobMirror__Enabled,                       value: "__BLOB_MIRROR_ENABLED__" }
+            # Pre-build the (gated) mirror sink at staging so the Step 3 flip can turn dual
+            # writes on IN PLACE — no pod restart. No data is written until BlobMirror:Enabled
+            # flips true via the runtime ConfigMap.
+            - { name: BlobMirror__StageForSwitchover,            value: "__STAGE_SWITCHOVER__" }
+            - { name: BlobMirror__AccountUri,                    value: "https://__STORAGE_ACCOUNT_NAME__.blob.core.windows.net" }
+            - { name: BlobMirror__ContainerName,                 value: "__MIRROR_CONTAINER_NAME__" }
+            - { name: BlobMirror__LaneCount,                     value: "__BLOB_MIRROR_LANE_COUNT__" }
+            # ReplicaId comes from the pod name (stable per replica). Workload
+            # Identity injects AZURE_CLIENT_ID / AZURE_TENANT_ID / AZURE_FEDERATED_TOKEN_FILE
+            # automatically, so DefaultAzureCredential works without extra env.
+            - name: BlobMirror__ReplicaId
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          volumeMounts:
+            - name: runtime-config
+              mountPath: /etc/dwp/runtime
+              readOnly: true
+          livenessProbe:
+            tcpSocket: { port: 27017 }
+            initialDelaySeconds: 15
+            periodSeconds: 30
+          readinessProbe:
+            tcpSocket: { port: 27017 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+      volumes:
+        - name: runtime-config
+          configMap:
+            name: __PROXY_APP_NAME__-runtime
+---
+# Proxy Service: Azure Standard Load Balancer, TCP :27017.
+# Annotations map 1:1 to the LB knobs from the MongoVM VMSS design:
+#   * TCP idle timeout 60 min (max 100)
+#   * TCP reset on idle (default on SLB; set explicitly for parity)
+#   * Health probe interval 5s, 2 probes (TCP probe on the service port)
+#   * Internal LB when __LB_INTERNAL__ is "true"
+#   * externalTrafficPolicy=Local preserves client IP + avoids extra hop
+apiVersion: v1
+kind: Service
+metadata:
+  name: __PROXY_APP_NAME__
+  namespace: __K8S_NAMESPACE__
+  labels:
+    app: __PROXY_APP_NAME__
+  annotations:
+    service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout: "60"
+    service.beta.kubernetes.io/azure-load-balancer-enable-tcp-reset: "true"
+    service.beta.kubernetes.io/azure-load-balancer-health-probe-interval: "5"
+    service.beta.kubernetes.io/azure-load-balancer-health-probe-num-of-probe: "2"
+    service.beta.kubernetes.io/azure-load-balancer-internal: "__LB_INTERNAL__"
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app: __PROXY_APP_NAME__
+  ports:
+    - name: mongo
+      protocol: TCP
+      port: 27017
+      targetPort: 27017
+---
+# Worker Deployment. Blob-log drainer + secondary DocumentDB applier.
+# No Service (no ingress). Mongo__Uri comes from the k8s Secret.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: __WORKER_APP_NAME__
+  namespace: __K8S_NAMESPACE__
+  labels:
+    app: __WORKER_APP_NAME__
+spec:
+  replicas: __WORKER_REPLICAS__
+  selector:
+    matchLabels:
+      app: __WORKER_APP_NAME__
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # Full-occupancy cluster (1 worker + 1 proxy per node). maxSurge>0
+      # would leave the new pod Pending forever; evict one old pod first.
+      maxSurge: 0
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        app: __WORKER_APP_NAME__
+        azure.workload.identity/use: "true"
+    spec:
+      serviceAccountName: __SERVICE_ACCOUNT_NAME__
+      nodeSelector:
+        workload: dwp
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: __WORKER_APP_NAME__
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: worker
+          image: __ACR_LOGIN_SERVER__/dwp-worker:__IMAGE_TAG__
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests: { cpu: "__WORKER_CPU_REQUEST__", memory: "__WORKER_MEMORY__" }
+            limits:   { cpu: "__WORKER_CPU__", memory: "__WORKER_MEMORY__" }
+          env:
+            - { name: DOTNET_ENVIRONMENT,     value: "Production" }
+            - { name: ASPNETCORE_ENVIRONMENT, value: "Production" }
+            # Secondary DocumentDB - k8s Secret injected as Mongo__Uri.
+            # WorkerMongoClientFactory logs one WARN at startup because it
+            # labels the direct-Uri path as "dev/E2E"; stale label for this
+            # deployment (Azure DocumentDB has no wire-protocol MI).
+            - name: Mongo__Uri
+              valueFrom:
+                secretKeyRef:
+                  name: __SECONDARY_SECRET_NAME__
+                  key: connectionString
+            # Blob-log drainer (workload identity supplies AZURE_CLIENT_ID etc).
+            - { name: BlobMirror__AccountUri,           value: "https://__STORAGE_ACCOUNT_NAME__.blob.core.windows.net" }
+            - { name: BlobMirror__ContainerName,        value: "__MIRROR_CONTAINER_NAME__" }
+            - { name: BlobMirror__LaneCount,            value: "__BLOB_MIRROR_LANE_COUNT__" }
+            - { name: BlobMirror__MaxLeasesPerDrainer,  value: "__WORKER_MAX_LEASES__" }
+            - { name: Mongo__MaxBulkBatchSize,          value: "__WORKER_MAX_BULK_BATCH_SIZE__" }
+            # Collator (PLAN.md Phase 1). When Enabled=true the applier is wrapped by
+            # CollatingMirrorApplier which coalesces per-(db,coll) envelopes into wide
+            # bulks — cuts wire roundtrips ~50x on small-op workloads. Defaults chosen
+            # for tail-mirror latency: 5s flush interval (NOT the 120s options default,
+            # which would add 2 min of lag on its own).
+            - { name: Collator__Enabled,                             value: "__COLLATOR_ENABLED__" }
+            - { name: Collator__FlushIntervalMs,                     value: "__COLLATOR_FLUSH_INTERVAL_MS__" }
+            - { name: Collator__FlushMaxDocs,                        value: "__COLLATOR_FLUSH_MAX_DOCS__" }
+            - { name: Collator__MaxParallelCollections,              value: "__COLLATOR_MAX_PARALLEL_COLLS__" }
+            - { name: Collator__MaxBulkBatchSize,                    value: "__COLLATOR_MAX_BULK_BATCH_SIZE__" }
+            - { name: Collator__MaxBulkParallelismPerCollection,     value: "__COLLATOR_MAX_BULK_PARALLELISM_PER_COLL__" }

@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <IsAotCompatible>false</IsAotCompatible>
+    <IsTrimmable>false</IsTrimmable>
+    <PublishAot>false</PublishAot>
+    <EnableTrimAnalyzer>false</EnableTrimAnalyzer>
+    <RootNamespace>AzDocDBProxy_DualWrt.IntegrationTests</RootNamespace>
+    <AssemblyName>AzDocDBProxy_DualWrt.IntegrationTests</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\AzDocDBProxy_DualWrt.Core\AzDocDBProxy_DualWrt.Core.csproj" />
+    <ProjectReference Include="..\..\src\AzDocDBProxy_DualWrt\AzDocDBProxy_DualWrt.csproj" />
+    <ProjectReference Include="..\..\src\AzDocDBProxy_DualWrt.Worker\AzDocDBProxy_DualWrt.Worker.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+    <PackageReference Include="coverlet.collector" />
+    <PackageReference Include="FluentAssertions" />
+    <PackageReference Include="MongoDB.Driver" />
+    <PackageReference Include="Testcontainers" />
+    <PackageReference Include="Testcontainers.MongoDb" />
+  </ItemGroup>
+
+</Project>

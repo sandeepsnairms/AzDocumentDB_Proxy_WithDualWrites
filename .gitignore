@@ -1,0 +1,60 @@
+# --- .NET ---
+bin/
+obj/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+.vscode/launch.json
+.idea/
+
+# --- Build artifacts ---
+TestResults/
+BenchmarkDotNet.Artifacts/
+*.coverage
+*.coveragexml
+coverage*.json
+coverage*.xml
+
+# --- NuGet ---
+*.nupkg
+*.snupkg
+.nuget/
+packages/
+
+# --- AOT / Publish ---
+publish/
+*.pdb
+*.dbg
+
+# --- OS noise ---
+Thumbs.db
+.DS_Store
+
+# --- Logs / scratch ---
+*.log
+*.tmp
+*.tsv
+.tmp/
+scratch/
+deploy-*.log
+proxy-*.log
+law-*.tsv
+law-tee.json
+
+# --- Python (load generator) ---
+**/__pycache__/
+*.pyc
+*.pyo
+
+# --- Loadgen local run artifacts ---
+.mongorestore-t*.txt
+
+# --- Local secrets ---
+*.env
+*.env.*
+appsettings.Development.json
+appsettings.Local.json
+appsettings.Production.json
+secrets.json

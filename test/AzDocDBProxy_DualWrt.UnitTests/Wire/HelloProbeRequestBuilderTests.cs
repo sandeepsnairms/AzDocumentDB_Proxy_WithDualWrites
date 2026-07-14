@@ -1,0 +1,69 @@
+using AzDocDBProxy_DualWrt.Core.Wire;
+using FluentAssertions;
+using MongoDB.Bson;
+using MongoDB.Bson.IO;
+using MongoDB.Bson.Serialization;
+using Xunit;
+
+namespace AzDocDBProxy_DualWrt.UnitTests.Wire;
+
+public class HelloProbeRequestBuilderTests
+{
+    private static BsonDocument ParseRequestBody(byte[] frame)
+    {
+        MessageHeader header = MessageHeader.Parse(frame.AsSpan(0, MessageHeader.Size));
+        header.OpCode.Should().Be(OpCode.Msg);
+        header.ResponseTo.Should().Be(0);
+
+        ReadOnlySpan<byte> payload = frame.AsSpan(MessageHeader.Size, header.MessageLength - MessageHeader.Size);
+        OpMsgLayout layout = OpMsgParser.Parse(payload);
+        layout.Flags.Should().Be(0u);
+
+        byte[] bodyBytes = payload.Slice(layout.BodyDocumentOffset, layout.BodyDocumentLength).ToArray();
+        using MemoryStream ms = new(bodyBytes);
+        using BsonBinaryReader reader = new(ms);
+        return BsonSerializer.Deserialize<BsonDocument>(reader);
+    }
+
+    [Fact]
+    public void Build_emits_hello_command_with_admin_db_and_helloOk()
+    {
+        byte[] frame = HelloProbeRequestBuilder.Build(requestId: 17, saslSupportedMechs: null);
+
+        BsonDocument body = ParseRequestBody(frame);
+        body["hello"].ToInt32().Should().Be(1);
+        body["$db"].AsString.Should().Be("admin");
+        body["helloOk"].AsBoolean.Should().BeTrue();
+        body.Contains("saslSupportedMechs").Should().BeFalse();
+    }
+
+    [Fact]
+    public void Build_includes_saslSupportedMechs_when_provided()
+    {
+        byte[] frame = HelloProbeRequestBuilder.Build(
+            requestId: 17,
+            saslSupportedMechs: HelloProbeRequestBuilder.DefaultSaslSupportedMechs);
+
+        BsonDocument body = ParseRequestBody(frame);
+        body["saslSupportedMechs"].AsString.Should().Be("admin.__dwp_probe__");
+    }
+
+    [Fact]
+    public void Build_carries_request_id_into_header()
+    {
+        byte[] frame = HelloProbeRequestBuilder.Build(requestId: 99, saslSupportedMechs: null);
+
+        MessageHeader header = MessageHeader.Parse(frame.AsSpan(0, MessageHeader.Size));
+        header.RequestId.Should().Be(99);
+        header.MessageLength.Should().Be(frame.Length);
+    }
+
+    [Fact]
+    public void Build_treats_empty_saslSupportedMechs_as_absent()
+    {
+        byte[] frame = HelloProbeRequestBuilder.Build(requestId: 1, saslSupportedMechs: string.Empty);
+
+        BsonDocument body = ParseRequestBody(frame);
+        body.Contains("saslSupportedMechs").Should().BeFalse();
+    }
+}

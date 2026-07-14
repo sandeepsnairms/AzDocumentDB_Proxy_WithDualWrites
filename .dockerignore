@@ -1,0 +1,39 @@
+# Build outputs
+**/bin/
+**/obj/
+**/out/
+**/publish/
+**/*.user
+
+# Tooling state
+.vs/
+.vscode/
+.idea/
+.git/
+.github/
+
+# Tests / tools — never shipped in the proxy/worker images
+test/
+tools/
+# Re-include the in-region load generator (built from this repo via az acr build).
+!tools/AzDocDBProxy_DualWrt.BlobLoad/
+!tools/AzDocDBProxy_DualWrt.BlobLoad/**
+# But still drop the local build outputs from the re-included subtree.
+tools/AzDocDBProxy_DualWrt.BlobLoad/bin/
+tools/AzDocDBProxy_DualWrt.BlobLoad/obj/
+
+# Documentation
+docs/
+*.md
+LICENSE
+
+# Local secrets / overrides
+**/appsettings.Local.json
+**/appsettings.Development.json
+**/*.pfx
+**/.env
+
+# Memories / debug logs from coding sessions
+memories/
+*.log
+*.tlog

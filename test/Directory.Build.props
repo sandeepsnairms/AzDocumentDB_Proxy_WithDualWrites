@@ -1,0 +1,17 @@
+<Project>
+
+  <!-- Inherit root Directory.Build.props. MSBuild stops at the first Directory.Build.props found going up. -->
+  <Import Project="..\Directory.Build.props" />
+
+  <!--
+    Test-project overrides. Test method names with underscores
+    (xUnit convention) intentionally violate CA1707 — disable it here.
+    CA1711 (no "Collection" suffix) clashes with xUnit's CollectionDefinition naming pattern.
+    CA1859 (use concrete type) is noise in tests where IMongoClient is the documented entry point.
+  -->
+
+  <PropertyGroup>
+    <NoWarn>$(NoWarn);CA1707;CA1812;CA1014;CA1711;CA1859</NoWarn>
+  </PropertyGroup>
+
+</Project>

@@ -75,7 +75,7 @@ public sealed class WorkerApplierDuplicateKeyTests : IAsyncLifetime, IDisposable
     public async Task Insert_into_legacy_doc_without_rider_routes_to_PermanentFailure()
     {
         // Live behavior on 2026-06-28: proxy passed insert through; mirror lost the race.
-        // No __dwp_optime__/__dwp_optime_source__ rider on the existing doc.
+        // No __dwp__ container rider on the existing doc.
         string db = NewDbName();
         const string coll = "xfer";
         ObjectId id = ObjectId.GenerateNewId();
@@ -108,8 +108,12 @@ public sealed class WorkerApplierDuplicateKeyTests : IAsyncLifetime, IDisposable
             {
                 { "_id", id },
                 { "x", 1 },
-                { ReservedFields.OpTime, new BsonTimestamp(1_700_000_200, 5) },
-                { ReservedFields.OpTimeSource, OptimeSources.Backend },
+                { ReservedFields.Root, new BsonDocument
+                    {
+                        { ReservedFields.OpTimeChild, new BsonTimestamp(1_700_000_200, 5) },
+                        { ReservedFields.OpTimeSourceChild, OptimeSources.Backend },
+                    }
+                },
             });
 
         MirrorEnvelope env = BuildInsertEnvelope(db, coll, id,
@@ -136,8 +140,12 @@ public sealed class WorkerApplierDuplicateKeyTests : IAsyncLifetime, IDisposable
             {
                 { "_id", id },
                 { "x", 1 },
-                { ReservedFields.OpTime, new BsonTimestamp(1_700_000_100, 1) },
-                { ReservedFields.OpTimeSource, OptimeSources.Proxy },
+                { ReservedFields.Root, new BsonDocument
+                    {
+                        { ReservedFields.OpTimeChild, new BsonTimestamp(1_700_000_100, 1) },
+                        { ReservedFields.OpTimeSourceChild, OptimeSources.Proxy },
+                    }
+                },
             });
 
         MirrorEnvelope env = BuildInsertEnvelope(db, coll, id,
@@ -155,7 +163,7 @@ public sealed class WorkerApplierDuplicateKeyTests : IAsyncLifetime, IDisposable
     public async Task Insert_fresh_doc_completes_and_stamps_riders()
     {
         // Happy path: no pre-existing doc. Insert succeeds; applier should stamp both
-        // __dwp_optime__ and __dwp_optime_source__ on the inserted body.
+        // __dwp__ container (optime + source) on the inserted body.
         string db = NewDbName();
         const string coll = "xfer";
         ObjectId id = ObjectId.GenerateNewId();
@@ -172,8 +180,9 @@ public sealed class WorkerApplierDuplicateKeyTests : IAsyncLifetime, IDisposable
         BsonDocument stored = await _client.GetDatabase(db).GetCollection<BsonDocument>(coll)
             .Find(new BsonDocument("_id", id)).FirstAsync();
 
-        stored[ReservedFields.OpTime].AsBsonTimestamp.Value.Should().Be(envOptime.Value);
-        stored[ReservedFields.OpTimeSource].AsString.Should().Be(OptimeSources.Backend);
+        BsonDocument storedMarker = stored[ReservedFields.Root].AsBsonDocument;
+        storedMarker[ReservedFields.OpTimeChild].AsBsonTimestamp.Value.Should().Be(envOptime.Value);
+        storedMarker[ReservedFields.OpTimeSourceChild].AsString.Should().Be(OptimeSources.Backend);
     }
 
     private static MirrorEnvelope BuildInsertEnvelope(

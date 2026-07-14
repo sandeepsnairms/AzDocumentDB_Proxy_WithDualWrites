@@ -10,21 +10,23 @@ namespace AzDocDBProxy_DualWrt.Worker.Apply;
 /// shape contracts can be unit-tested without a connected client.
 ///
 /// Contract (Fixes.md §2.4 + §3.1 Phase 8c):
-///   - Every mirrored op carries a monotonic <c>__dwp_optime__</c> (BsonTimestamp) and a
-///     <c>__dwp_optime_source__</c> string ("backend" | "proxy") on the persisted doc.
-///   - Inserts carry both riders directly in the doc body.
+///   - Every mirrored op carries a monotonic optime (BsonTimestamp) and an optime-source
+///     string ("backend" | "proxy"), grouped under a single <c>__dwp__</c> container
+///     subdocument on the persisted doc: <c>{ optime, source, opid? }</c>.
+///   - Inserts carry the <c>__dwp__</c> container directly in the doc body.
 ///   - Updates/replaces/deletes wrap their filter with
 ///     <c>$and: [&lt;orig&gt;, &lt;optimeGuard&gt;, &lt;sourceGuard&gt;]</c> where the
 ///     optime guard accepts <c>{$lt: env.optime}</c> OR missing, and the source guard
 ///     accepts <c>{$eq: env.optimeSource}</c> OR missing. A mismatched stored source
 ///     therefore yields matched=0, which the applier disambiguates by probing _id and
 ///     DLQ-routes as <c>mixed_optime_source</c>.
-///   - Updates/replaces also receive a <c>$set</c> rider stamping both fields (and
-///     <c>__dwp_opid__</c> when present). Replacements get the fields stamped directly
-///     onto the replacement doc.
+///   - Updates/replaces also receive a <c>$set</c> rider stamping the container fields via
+///     dotted paths (<c>__dwp__.optime</c>, <c>__dwp__.source</c>, and
+///     <c>__dwp__.opid</c> when present). Replacements get the <c>__dwp__</c> container
+///     stamped directly onto the replacement doc.
 ///   - Deletes get the filter guard only — the rider would be lost with the deleted doc.
 ///
-/// Diagnostic <c>__dwp_opid__</c> is stamped when the envelope carries one (proxy-supplied
+/// Diagnostic <c>__dwp__.opid</c> is stamped when the envelope carries one (proxy-supplied
 /// ULID). It is NOT consulted for idempotency — that's the optime guard's job.
 /// </summary>
 internal static class IdempotencyWriteWrapper
@@ -38,12 +40,16 @@ internal static class IdempotencyWriteWrapper
     {
         ArgumentNullException.ThrowIfNull(body);
         ArgumentNullException.ThrowIfNull(env);
-        body[ReservedFields.OpTime] = env.OperationTime;
-        body[ReservedFields.OpTimeSource] = env.OptimeSource;
+        BsonDocument marker = new()
+        {
+            { ReservedFields.OpTimeChild, env.OperationTime },
+            { ReservedFields.OpTimeSourceChild, env.OptimeSource },
+        };
         if (env.OpId is not null)
         {
-            body[ReservedFields.OpId] = env.OpId;
+            marker[ReservedFields.OpIdChild] = env.OpId;
         }
+        body[ReservedFields.Root] = marker;
     }
 
     /// <summary>
@@ -83,8 +89,9 @@ internal static class IdempotencyWriteWrapper
 
     /// <summary>
     /// Mutates an update document (operator form, e.g. <c>{$set: ..., $inc: ...}</c>) by
-    /// appending <c>$set: {__dwp_optime__, __dwp_optime_source__, __dwp_opid__?}</c>. If
-    /// the doc already has a <c>$set</c> stage, the rider fields are merged into it.
+    /// appending <c>$set: {"__dwp__.optime", "__dwp__.source", "__dwp__.opid"?}</c> — the
+    /// dotted paths MongoDB resolves into the <c>__dwp__</c> container subdocument at apply
+    /// time. If the doc already has a <c>$set</c> stage, the rider fields are merged into it.
     /// </summary>
     public static void StampUpdateRider(BsonDocument updateDoc, MirrorEnvelope env)
     {

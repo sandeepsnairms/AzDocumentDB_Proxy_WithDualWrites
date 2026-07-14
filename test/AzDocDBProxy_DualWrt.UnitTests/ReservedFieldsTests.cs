@@ -7,9 +7,11 @@ namespace AzDocDBProxy_DualWrt.UnitTests;
 public class ReservedFieldsTests
 {
     [Fact]
-    public void Prefix_matches_optime_and_opid_field_names()
+    public void Reserved_fields_are_grouped_under_the_dwp_container()
     {
-        ReservedFields.OpTime.Should().StartWith(ReservedFields.Prefix);
-        ReservedFields.OpId.Should().StartWith(ReservedFields.Prefix);
+        ReservedFields.Root.Should().StartWith(ReservedFields.Prefix);
+        ReservedFields.OpTime.Should().Be(ReservedFields.Root + "." + ReservedFields.OpTimeChild);
+        ReservedFields.OpTimeSource.Should().Be(ReservedFields.Root + "." + ReservedFields.OpTimeSourceChild);
+        ReservedFields.OpId.Should().Be(ReservedFields.Root + "." + ReservedFields.OpIdChild);
     }
 }

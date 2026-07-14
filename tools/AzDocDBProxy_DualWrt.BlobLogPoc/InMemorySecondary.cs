@@ -6,7 +6,7 @@ namespace AzDocDBProxy_DualWrt.BlobLogPoc;
 
 /// <summary>
 /// In-memory stand-in for the secondary Azure DocumentDB cluster. Implements the
-/// <c>__dwp_optime__</c> guard logic the real applier uses, so we can test
+/// <c>__dwp__.optime</c> guard logic the real applier uses, so we can test
 /// idempotent-replay behavior end-to-end without Mongo.
 ///
 /// Wired as a <c>BlobBatchApplier</c> via <see cref="ApplyBatchAsync"/>.

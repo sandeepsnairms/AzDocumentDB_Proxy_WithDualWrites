@@ -24,7 +24,7 @@ The primary reason to run DWP is to migrate a live MongoDB fleet to Azure Docume
 1. **Insert the proxy** — apps repoint to the proxy (primary = source MongoDB); pure pass-through, no behavior change.
 2. **Online migration** — an external migration tool seeds Azure DocumentDB from the source while the proxy keeps serving live traffic.
 3. **Flip + reverse dual-write** — proxy replicas cut over to DocumentDB one by one, and in parallel a reverse dual-write keeps the source current as a hot rollback.
-4. **Retire the source** — once DocumentDB is authoritative, turn the mirror off and deprovision the proxy.
+4. **Retire the source** — once DocumentDB is authoritative, turn the mirror off, strip the [`__dwp__` idempotency metadata](#idempotency-metadata-__dwp__), and deprovision the proxy.
 
 ![Zero-downtime migration process](media/ZeroDowntimeMigrationProcessDiagram.png)
 
@@ -68,6 +68,37 @@ All proxy replicas independently agree on the lane for any given `_id`. Because 
 
 **Single un-orderable scenario**: two different client connections write to the same `_id` concurrently from different proxy replicas. Each replica writes into its own `RR<id>` folder; the two updates land in independent lease-owned drain streams. The applier reflects whatever ordering the primary backend committed — the mirror is "last writer wins" the same way the primary is.
 
+### Idempotency metadata (`__dwp__`)
+
+To make the asynchronous, at-least-once mirror **idempotent** and **last-writer-wins**, the worker stamps a single reserved field onto every mirrored document:
+
+```js
+__dwp__: {
+    optime: Timestamp(1783954990, 3),  // monotonic operation timestamp (the guard)
+    source: "proxy",                    // provenance: "backend" | "proxy"
+    opid:   "01HXYZ..."                 // optional diagnostic ULID
+}
+```
+
+- `optime` is the high-water mark. Guarded updates only apply when the stored `optime` is older (`$lt`) than the incoming envelope, so a redelivered or out-of-order write silently no-ops.
+- `source` records whether the timestamp came from the primary's reply (`backend`) or was fabricated by the proxy (`proxy`), letting the worker detect a mixed-provenance conflict for the same `_id` and route it to the DLQ instead of overwriting.
+
+> **Note:** `__dwp__` is dedup/ordering metadata only — nothing reads it at query time. It is grouped under one container field (rather than several top-level fields) precisely so it is trivial to hide or remove once the mirror is retired.
+
+**Hide it from application reads** (leaves storage untouched) with a projection:
+
+```js
+db.collection.find({ /* ... */ }, { __dwp__: 0 })
+```
+
+**Remove it permanently** once dual-write is turned off (Phase 4, retire the source) with a one-time sweep per collection:
+
+```js
+db.collection.updateMany({}, { $unset: { __dwp__: "" } })
+```
+
+Keep the field while any mirror lane is still active — it is load-bearing for idempotency and ordering during migration, and only safe to strip after the mirror is off.
+
 ## Components
 
 ### Proxy (`src/AzDocDBProxy_DualWrt`)
@@ -104,7 +135,7 @@ All proxy replicas independently agree on the lane for any given `_id`. Because 
 
 ### Core (`src/AzDocDBProxy_DualWrt.Core`)
 
-Shared types: `MirrorEnvelope`, `ReservedFields` (`__dwp_optime__`), `SessionBucketing` (xxHash32 hashing), `WritePayloadExtractor`, `TransactionContextExtractor`, and all `Config/*Options` records.
+Shared types: `MirrorEnvelope`, `ReservedFields` (`__dwp__` container), `SessionBucketing` (xxHash32 hashing), `WritePayloadExtractor`, `TransactionContextExtractor`, and all `Config/*Options` records.
 
 ## Deployment
 

@@ -16,7 +16,7 @@ try {
 } catch (e) { print(label + ' explain err=' + e); }
 try {
   // Simulate the applier's wrapped filter shape
-  const wrapped = { $and: [ { _id: 'nonexistent-probe' }, { $or: [ { __dwp_optime__: { $lt: new Timestamp(0,0) } }, { __dwp_optime__: { $exists: false } } ] }, { $or: [ { __dwp_optime_source__: 'test' }, { __dwp_optime_source__: { $exists: false } } ] } ] };
+  const wrapped = { $and: [ { _id: 'nonexistent-probe' }, { $or: [ { '__dwp__.optime': { $lt: new Timestamp(0,0) } }, { '__dwp__.optime': { $exists: false } } ] }, { $or: [ { '__dwp__.source': 'test' }, { '__dwp__.source': { $exists: false } } ] } ] };
   const explain2 = db.getSiblingDB('risprod')['stg.promotions'].find(wrapped).explain('executionStats');
   print(label + ' find(wrapped) plan=' + JSON.stringify(explain2.queryPlanner && explain2.queryPlanner.winningPlan, null, 0));
   if (explain2.executionStats) {

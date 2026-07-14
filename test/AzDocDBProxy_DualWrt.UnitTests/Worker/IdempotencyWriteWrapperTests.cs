@@ -19,9 +19,10 @@ public sealed class IdempotencyWriteWrapperTests
 
         IdempotencyWriteWrapper.StampInsertBody(body, Envelope("insert", new BsonDocument(), opId: OpId));
 
-        body[ReservedFields.OpTime].AsBsonTimestamp.Should().Be(Optime);
-        body[ReservedFields.OpTimeSource].AsString.Should().Be(OptimeSources.Backend);
-        body[ReservedFields.OpId].AsString.Should().Be(OpId);
+        BsonDocument marker = body[ReservedFields.Root].AsBsonDocument;
+        marker[ReservedFields.OpTimeChild].AsBsonTimestamp.Should().Be(Optime);
+        marker[ReservedFields.OpTimeSourceChild].AsString.Should().Be(OptimeSources.Backend);
+        marker[ReservedFields.OpIdChild].AsString.Should().Be(OpId);
     }
 
     [Fact]
@@ -31,9 +32,10 @@ public sealed class IdempotencyWriteWrapperTests
 
         IdempotencyWriteWrapper.StampInsertBody(body, Envelope("insert", new BsonDocument(), opId: null));
 
-        body[ReservedFields.OpTime].AsBsonTimestamp.Should().Be(Optime);
-        body[ReservedFields.OpTimeSource].AsString.Should().Be(OptimeSources.Backend);
-        body.Contains(ReservedFields.OpId).Should().BeFalse();
+        BsonDocument marker = body[ReservedFields.Root].AsBsonDocument;
+        marker[ReservedFields.OpTimeChild].AsBsonTimestamp.Should().Be(Optime);
+        marker[ReservedFields.OpTimeSourceChild].AsString.Should().Be(OptimeSources.Backend);
+        marker.Contains(ReservedFields.OpIdChild).Should().BeFalse();
     }
 
     [Fact]
@@ -43,7 +45,7 @@ public sealed class IdempotencyWriteWrapperTests
 
         IdempotencyWriteWrapper.StampInsertBody(body, Envelope("insert", new BsonDocument(), optimeSource: OptimeSources.Proxy));
 
-        body[ReservedFields.OpTimeSource].AsString.Should().Be(OptimeSources.Proxy);
+        body[ReservedFields.Root].AsBsonDocument[ReservedFields.OpTimeSourceChild].AsString.Should().Be(OptimeSources.Proxy);
     }
 
     [Fact]
@@ -117,8 +119,9 @@ public sealed class IdempotencyWriteWrapperTests
 
         IdempotencyWriteWrapper.StampReplacementBody(replacement, Envelope("update", new BsonDocument()));
 
-        replacement[ReservedFields.OpTime].AsBsonTimestamp.Should().Be(Optime);
-        replacement[ReservedFields.OpTimeSource].AsString.Should().Be(OptimeSources.Backend);
+        BsonDocument marker = replacement[ReservedFields.Root].AsBsonDocument;
+        marker[ReservedFields.OpTimeChild].AsBsonTimestamp.Should().Be(Optime);
+        marker[ReservedFields.OpTimeSourceChild].AsString.Should().Be(OptimeSources.Backend);
     }
 
     private static MirrorEnvelope Envelope(string opType, BsonDocument body, string? opId = null, string optimeSource = OptimeSources.Backend)

@@ -151,8 +151,8 @@ public sealed class MongoBulkMirrorApplierTests
             .BuildModelForTest(env)
             .Should().BeOfType<InsertOneModel<BsonDocument>>().Subject;
 
-        insert.Document[ReservedFields.OpTime].AsBsonTimestamp.Timestamp.Should().Be(1);
-        insert.Document[ReservedFields.OpId].AsString.Should().Be("01HXYZULIDULID");
+        insert.Document[ReservedFields.Root].AsBsonDocument[ReservedFields.OpTimeChild].AsBsonTimestamp.Timestamp.Should().Be(1);
+        insert.Document[ReservedFields.Root].AsBsonDocument[ReservedFields.OpIdChild].AsString.Should().Be("01HXYZULIDULID");
     }
 
     [Fact]

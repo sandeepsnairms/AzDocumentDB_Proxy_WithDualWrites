@@ -19,14 +19,14 @@ public readonly record struct IdempotencyProbeResult
     public bool Exists { get; init; }
 
     /// <summary>
-    /// Stored <c>__dwp_optime__</c> when present. Null when the document exists but has
+    /// Stored <c>__dwp__.optime</c> when present. Null when the document exists but has
     /// no stored optime (legacy doc inserted before the mirror started writing riders)
     /// OR when the document is missing.
     /// </summary>
     public BsonTimestamp? StoredOpTime { get; init; }
 
     /// <summary>
-    /// Stored <c>__dwp_optime_source__</c> when present. Null when the document is missing
+    /// Stored <c>__dwp__.source</c> when present. Null when the document is missing
     /// OR when the doc predates Phase 8c riders. Phase 8c treats a null stored source as
     /// compatible with any envelope source (i.e. no mismatch).
     /// </summary>

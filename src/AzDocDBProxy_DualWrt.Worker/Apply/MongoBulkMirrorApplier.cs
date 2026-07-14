@@ -19,7 +19,8 @@ namespace AzDocDBProxy_DualWrt.Worker.Apply;
 /// the session processor can dispose each Service Bus message individually.
 ///
 /// Idempotency (Fixes.md §2.4):
-///   - Inserts: doc body stamped with <c>__dwp_optime__</c> + optional <c>__dwp_opid__</c>.
+///   - Inserts: doc body stamped with the <c>__dwp__</c> container (<c>optime</c> +
+///     optional <c>opid</c>).
 ///     DuplicateKey on a redelivered insert is resolved by probing the existing doc's
 ///     stored optime: if stored ≥ env.optime, the write is reported as
 ///     <see cref="MirrorApplyStatus.Completed"/> (idempotent replay).

@@ -15,7 +15,7 @@ public interface IIdempotencyProbe
     /// Returns the probe result for the document with the given <c>_id</c>:
     /// <see cref="IdempotencyProbeResult.Missing"/> when the document is absent,
     /// or <see cref="IdempotencyProbeResult.Present"/> with the stored
-    /// <c>__dwp_optime__</c> (null when the doc exists but carries no marker).
+    /// <c>__dwp__.optime</c> (null when the doc exists but carries no marker).
     /// </summary>
     Task<IdempotencyProbeResult> ProbeAsync(string db, string coll, BsonValue id, CancellationToken cancellationToken);
 }

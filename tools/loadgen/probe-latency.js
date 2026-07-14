@@ -20,9 +20,9 @@ try {
   const bulk = promotions.initializeUnorderedBulkOp();
   for (let i = 0; i < 8; i++) {
     const k = key + '-' + i;
-    bulk.find({ _id: k, $or: [ { __dwp_optime__: { $lt: Timestamp(0,0) } }, { __dwp_optime__: { $exists: false } } ] })
+    bulk.find({ _id: k, $or: [ { '__dwp__.optime': { $lt: Timestamp(0,0) } }, { '__dwp__.optime': { $exists: false } } ] })
         .upsert()
-        .updateOne({ $set: { store_id: i, __dwp_optime__: Timestamp(Math.floor(Date.now()/1000), 1), __dwp_optime_source__: 'lat-probe' } });
+        .updateOne({ $set: { store_id: i, '__dwp__.optime': Timestamp(Math.floor(Date.now()/1000), 1), '__dwp__.source': 'lat-probe' } });
   }
   const res = bulk.execute();
   const dt = Date.now() - t0;

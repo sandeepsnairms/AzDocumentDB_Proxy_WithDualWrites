@@ -7,7 +7,7 @@ Each scenario asserts one design claim end-to-end against a local Azurite emulat
 
 The production design proposed in the main `README.md` uses
 per-replica blob folders, lex-ordered monotonic blob names, blob leases for
-folder ownership, and the existing `__dwp_optime__` guard for cross-replica
+folder ownership, and the existing `__dwp__.optime` guard for cross-replica
 correctness. This POC validates the load-bearing parts of that design in
 isolation.
 
@@ -65,7 +65,7 @@ LeaseManager.cs       Acquire/auto-renew/release blob lease on a folder
 LaneWriter.cs         Single writer task per lane (channel → batch → block blob)
 LaneReader.cs         Lex-ordered drain + checkpoint advance (+ optional delete-on-apply)
 Replica.cs            Owns one replica's writer & reader pools
-InMemorySecondary.cs  Secondary stand-in with __dwp_optime__ guard logic
+InMemorySecondary.cs  Secondary stand-in with __dwp__.optime guard logic
 Scenarios.cs          The six scenarios
 ```
 

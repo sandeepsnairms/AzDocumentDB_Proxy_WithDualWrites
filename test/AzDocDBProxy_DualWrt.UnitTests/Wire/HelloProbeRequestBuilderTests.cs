@@ -26,12 +26,14 @@ public class HelloProbeRequestBuilderTests
     }
 
     [Fact]
-    public void Build_emits_hello_command_with_admin_db_and_helloOk()
+    public void Build_emits_legacy_hello_for_MongoDB_36_and_newer()
     {
         byte[] frame = HelloProbeRequestBuilder.Build(requestId: 17, saslSupportedMechs: null);
 
         BsonDocument body = ParseRequestBody(frame);
-        body["hello"].ToInt32().Should().Be(1);
+        body.GetElement(0).Name.Should().Be("isMaster");
+        body["isMaster"].ToInt32().Should().Be(1);
+        body.Contains("hello").Should().BeFalse();
         body["$db"].AsString.Should().Be("admin");
         body["helloOk"].AsBoolean.Should().BeTrue();
         body.Contains("saslSupportedMechs").Should().BeFalse();

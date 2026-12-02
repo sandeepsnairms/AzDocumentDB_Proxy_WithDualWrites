@@ -6,6 +6,25 @@ This MongoDB wire-protocol-compatible proxy that **passes every client connectio
 
 Existing MongoDB clients work unchanged: they SCRAM and run reads/writes against the proxy the same way they would against the backend itself. The primary connection is byte-for-byte pass-through (including SCRAM); the secondary lags by a few hundred ms in steady state and never blocks the client.
 
+### MongoDB version compatibility
+
+The primary must support **OP_MSG (MongoDB 3.6 / wire version 6 or later)**.
+Backend probes use the legacy `isMaster` handshake, which works on MongoDB 3.6
+as well as newer servers. MongoDB 3.4 is not supported, even with mirroring off:
+legacy CRUD opcodes and non-handshake/non-authentication OP_QUERY commands are rejected.
+
+The application driver must support the primary's version and issue normal commands
+using OP_MSG. The proxy does not make a modern driver compatible with an older server.
+In particular, the repository's MongoDB.Driver 3.5.0 is used by the worker for the
+mirror target, not to connect to a MongoDB 3.6 primary.
+
+The cross-version integration test covers an unauthenticated MongoDB **3.6 primary
+and 5.0 mirror target**, including backend probes, primary reads, inserts, updates,
+replacements, and deletes through the real Blob transport and worker. It uses
+explicit OP_MSG client commands on the 3.6 side. This is not a certification of all
+driver versions, authentication/TLS configurations, or command semantics.
+See the [local testing instructions](test/local/README.md#mongodb-36-primary-to-50-target-on-podman).
+
 ## Use case
 
 Online migration / dual-write scenarios where you want to:

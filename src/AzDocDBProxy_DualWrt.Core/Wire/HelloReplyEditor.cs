@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using MongoDB.Bson;
 using MongoDB.Bson.IO;
 using MongoDB.Bson.Serialization;
@@ -76,7 +75,7 @@ public static class HelloReplyEditor
                 $"AzDocDBProxy_DualWrt: expected OP_REPLY hello reply from backend, got {header.OpCode}");
         }
 
-        BsonDocument body = ExtractOpReplyBody(backendFrame, header);
+        BsonDocument body = LegacyCommandCodec.ReadReplyBody(backendFrame[..header.MessageLength]);
         ApplySafetyEdits(body);
         return OpReplyFrameBuilder.Build(requestId: 0, responseTo: clientRequestId, body);
     }
@@ -136,30 +135,6 @@ public static class HelloReplyEditor
         }
         ReadOnlySpan<byte> bodyBytes = payload.Slice(layout.BodyDocumentOffset, layout.BodyDocumentLength);
         return Deserialize(bodyBytes);
-    }
-
-    private static BsonDocument ExtractOpReplyBody(ReadOnlySpan<byte> frame, MessageHeader header)
-    {
-        // OP_REPLY payload layout: int32 responseFlags + int64 cursorId + int32 startingFrom +
-        // int32 numberReturned + one-or-more BSON docs. For hello, exactly one doc.
-        const int OpReplyHeaderBytes = 4 + 8 + 4 + 4;
-        int docOffset = MessageHeader.Size + OpReplyHeaderBytes;
-        if (docOffset + 4 > header.MessageLength)
-        {
-            throw new FrameParseException(
-                FrameRejectReason.Truncated,
-                MongoErrorCode.FailedToParse,
-                "AzDocDBProxy_DualWrt: OP_REPLY hello reply payload too short for BSON length prefix");
-        }
-        int docLen = BinaryPrimitives.ReadInt32LittleEndian(frame.Slice(docOffset, 4));
-        if (docLen < 5 || docOffset + docLen > header.MessageLength)
-        {
-            throw new FrameParseException(
-                FrameRejectReason.MalformedBson,
-                MongoErrorCode.FailedToParse,
-                $"AzDocDBProxy_DualWrt: OP_REPLY hello reply body length {docLen} invalid (docOffset={docOffset}, msgLen={header.MessageLength})");
-        }
-        return Deserialize(frame.Slice(docOffset, docLen));
     }
 
     private static BsonDocument Deserialize(ReadOnlySpan<byte> bodyBytes)

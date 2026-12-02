@@ -6,17 +6,18 @@ using MongoDB.Bson.Serialization;
 namespace AzDocDBProxy_DualWrt.Core.Wire;
 
 /// <summary>
-/// Builds synthetic OP_MSG replies. Used by the proxy when it short-circuits
+/// Builds synthetic command replies in the client's protocol. Used when the proxy short-circuits
 /// a request (gate failure, classifier reject, or — in early phases — the
 /// "backend not yet implemented" placeholder).
 /// </summary>
 public static class ReplyWriter
 {
     /// <summary>
-    /// Builds an OP_MSG frame carrying a single kind-0 body document with
+    /// Builds OP_MSG (default) or OP_REPLY for an OP_QUERY request, carrying
     /// <c>{ok: 0, errmsg, code, codeName}</c> — the canonical Mongo error envelope.
     /// </summary>
-    public static byte[] BuildError(int requestId, int responseTo, int code, string codeName, string errmsg)
+    public static byte[] BuildError(
+        int requestId, int responseTo, int code, string codeName, string errmsg, OpCode requestOpCode = OpCode.Msg)
     {
         ArgumentException.ThrowIfNullOrEmpty(codeName);
         ArgumentException.ThrowIfNullOrEmpty(errmsg);
@@ -28,6 +29,11 @@ public static class ReplyWriter
             { "code", code },
             { "codeName", codeName },
         };
+
+        if (requestOpCode == OpCode.Query)
+        {
+            return OpReplyFrameBuilder.Build(requestId, responseTo, doc);
+        }
 
         byte[] bsonBytes = SerializeBson(doc);
 

@@ -115,13 +115,13 @@ public sealed class PrimaryConnection : IAsyncDisposable
     }
 
     /// <summary>
-    /// Writes the given OP_MSG frame to the primary verbatim. Caller owns the byte buffer.
+    /// Writes the given MongoDB wire frame to the primary verbatim. Caller owns the byte buffer.
     /// </summary>
     public ValueTask SendAsync(ReadOnlyMemory<byte> frame, CancellationToken cancellationToken)
         => _stream.WriteAsync(frame, cancellationToken);
 
     /// <summary>
-    /// Reads exactly one OP_MSG frame from the primary into the rented buffer.
+    /// Reads exactly one OP_MSG or OP_REPLY frame from the primary into the rented buffer.
     /// Returns the rented buffer (caller MUST return it to <see cref="ArrayPool{T}.Shared"/>) and the frame length.
     /// </summary>
     public async ValueTask<(byte[] Buffer, int Length)> ReadFrameAsync(
@@ -137,7 +137,7 @@ public sealed class PrimaryConnection : IAsyncDisposable
         }
 
         MessageHeader header = ParseHeader(buffer);
-        // allowOpReply: backend may answer OP_QUERY (legacy SASL / handshake) with OP_REPLY.
+        // Backends answer legacy OP_QUERY commands and handshakes with OP_REPLY.
         FrameValidator.ValidateHeader(header, maxMessageBytes, allowCompression: false, allowOpReply: true);
 
         // 2) full frame

@@ -8,22 +8,36 @@ Existing MongoDB clients work unchanged: they SCRAM and run reads/writes against
 
 ### MongoDB version compatibility
 
-The primary must support **OP_MSG (MongoDB 3.6 / wire version 6 or later)**.
-Backend probes use the legacy `isMaster` handshake, which works on MongoDB 3.6
-as well as newer servers. MongoDB 3.4 is not supported, even with mirroring off:
-legacy CRUD opcodes and non-handshake/non-authentication OP_QUERY commands are rejected.
+The minimum primary version is **MongoDB 3.2 / wire version 4**:
 
-The application driver must support the primary's version and issue normal commands
-using OP_MSG. The proxy does not make a modern driver compatible with an older server.
-In particular, the repository's MongoDB.Driver 3.5.0 is used by the worker for the
-mirror target, not to connect to a MongoDB 3.6 primary.
+- **MongoDB 3.2 and 3.4:** use acknowledged commands over `OP_QUERY` on
+  `<database>.$cmd`. Reads must use `find`, `getMore`, and `killCursors` commands.
+  The proxy preserves `OP_REPLY` responses and normalizes commands internally to
+  reuse the same classification, write extraction, and mirror pipeline.
+- **MongoDB 3.6 and newer:** both command-style `OP_QUERY` and `OP_MSG` are accepted,
+  subject to the backend's own protocol support.
+- Probes use `isMaster` over `OP_QUERY`, including on newer backends.
+- Raw collection `OP_QUERY`, `OP_GET_MORE`, `OP_KILL_CURSORS`, and
+  `OP_INSERT`/`OP_UPDATE`/`OP_DELETE` are not implemented. Exhaust/streaming query
+  modes, command projections, and unacknowledged writes (`w:0`) are rejected.
+  These limits also apply when mirroring is disabled.
 
-The cross-version integration test covers an unauthenticated MongoDB **3.6 primary
-and 5.0 mirror target**, including backend probes, primary reads, inserts, updates,
-replacements, and deletes through the real Blob transport and worker. It uses
-explicit OP_MSG client commands on the 3.6 side. This is not a certification of all
-driver versions, authentication/TLS configurations, or command semantics.
-See the [local testing instructions](test/local/README.md#mongodb-36-primary-to-50-target-on-podman).
+The application driver must support the primary's version and command protocol.
+The proxy does not make a modern driver compatible with an older server.
+The repository's MongoDB.Driver 3.5.0 connects the worker to the mirror target,
+not to the older primary. Missing primary `operationTime` values use the existing
+proxy-generated timestamp/idempotency path.
+
+The cross-version integration matrix covers unauthenticated MongoDB **3.2, 3.4,
+and 3.6 primaries with a 5.0 mirror target**, including probes, primary reads,
+cursors, inserts, updates, replacements, deletes, partial write errors, and
+protocol-correct errors through the real Blob transport and worker. Separate
+3.2/3.4 cases verify reads and writes with mirroring disabled. The tests use
+explicit wire commands; they do not certify all application drivers or TLS/auth
+configurations. Standard acknowledged writes use `w:1` and mirror asynchronously.
+The optional `w:"secondary"` path still reports durability unavailable with the
+current Blob sink, which does not complete durability trackers.
+See the [local testing instructions](test/local/README.md#mongodb-32-34-and-36-primaries-to-a-50-target-on-podman).
 
 ## Use case
 
@@ -57,7 +71,7 @@ See the **[online migration scenario](docs/online-migration-scenario.md)** for t
 
 ### Pipeline stages
 
-1. **Client → Proxy** — TCP connection lands on one proxy replica via the L4 ingress. The replica's `SessionLoop` reads OP_MSG frames serially and forwards each to the primary backend over the original SCRAM-authenticated connection.
+1. **Client → Proxy** — TCP connection lands on one proxy replica via the L4 ingress. The replica's `SessionLoop` reads OP_MSG or command-style OP_QUERY frames serially and forwards each to the primary backend over the original SCRAM-authenticated connection.
 2. **Primary write (synchronous)** — Proxy awaits primary's ack and returns it to the client. Mirror semantics do not affect this latency.
 3. **Mirror enqueue (async, fire-and-forget)** — On a successful write, the proxy extracts `_id`, hashes it (`xxHash32(_id) mod K`) to a `SessionId`, hashes the `SessionId` to a lane, and pushes a `MirrorEnvelope` into `BlobMirrorSink`'s in-process channel.
 4. **Blob upload pump** — `BlobMirrorSink`'s background pump drains the channel in batches and appends each batch as a new blob under `RR<replicaId>/lane-<n>/<timestamp>-<seq>.bin`. Each replica writes only under its own `RR<replicaId>` folder; no cross-replica contention.
@@ -125,7 +139,7 @@ Keep the field while any mirror lane is still active — it is load-bearing for 
 | Module | Responsibility |
 |---|---|
 | `Listener/TcpListenerService` | Accepts TCP connections on `0.0.0.0:27017`, spawns one `SessionLoop` per client. |
-| `Session/SessionLoop` | Reads OP_MSG frames, forwards to primary, awaits ack, emits mirror envelope on success. |
+| `Session/SessionLoop` | Reads OP_MSG / command-style OP_QUERY frames, forwards to primary, awaits ack, emits mirror envelope on success. |
 | `Backend/PrimaryConnection` | TLS-wrapped MongoDB connection to the primary, opaque-byte forwarding. |
 | `Mirror/BlobSpillJournal` | Append-blob overflow buffer (legacy tier — the blob-log sink is itself durable, so this is idle in the current path). |
 | `Mirror/FileSpillJournal` | Local-file overflow buffer (dev fallback). |

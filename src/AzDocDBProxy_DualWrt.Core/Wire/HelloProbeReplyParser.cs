@@ -18,7 +18,7 @@ public readonly record struct HelloProbeSnapshot(
     IReadOnlyList<string>? SaslSupportedMechs);
 
 /// <summary>
-/// Parses an OP_MSG hello reply frame (header + flagBits + kind-0 body) into a
+/// Parses an OP_MSG or single-document OP_REPLY hello response into a
 /// <see cref="HelloProbeSnapshot"/>. Throws <see cref="FrameParseException"/> on
 /// malformed frames and <see cref="InvalidOperationException"/> when <c>ok != 1</c>
 /// or required wire-version fields are missing.
@@ -27,6 +27,10 @@ public static class HelloProbeReplyParser
 {
     public static HelloProbeSnapshot Parse(ReadOnlySpan<byte> frame)
     {
+        if (frame.Length >= MessageHeader.Size && MessageHeader.Parse(frame).OpCode == OpCode.Reply)
+        {
+            frame = LegacyCommandCodec.NormalizeReply(frame);
+        }
         MessageHeader header = MessageHeader.Parse(frame[..MessageHeader.Size]);
         if (header.OpCode != OpCode.Msg || header.MessageLength > frame.Length)
         {

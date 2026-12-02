@@ -33,10 +33,8 @@ public static class FrameValidator
                 return;
 
             case OpCode.Query:
-                // OP_QUERY is conditionally accepted at the header level for the legacy
-                // initial-handshake hello/isMaster (MongoDB Handshake spec) and for SASL
-                // commands the .NET driver issues over CommandUsingQueryMessageWireProtocol.
-                // The session loop inspects the body and rejects any other shape.
+                // The session loop accepts command namespaces only; collection queries
+                // and streaming modes are not supported.
                 return;
 
             case OpCode.Reply when allowOpReply:
@@ -62,7 +60,7 @@ public static class FrameValidator
                 throw new FrameParseException(
                     FrameRejectReason.LegacyOpCode,
                     MongoErrorCode.FailedToParse,
-                    $"AzDocDBProxy_DualWrt: legacy opcode {(int)header.OpCode} not supported (drivers must use OP_MSG)");
+                    $"AzDocDBProxy_DualWrt: legacy opcode {(int)header.OpCode} not supported (use OP_MSG or acknowledged OP_QUERY commands)");
 
             default:
                 throw new FrameParseException(

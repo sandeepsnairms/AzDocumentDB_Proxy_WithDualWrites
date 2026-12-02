@@ -269,11 +269,7 @@ public sealed partial class SessionLoop
         MirrorTail tail,
         CancellationToken cancellationToken)
     {
-        if (header.OpCode == OpCode.Query)
-        {
-            await HandleOpQueryHandshakeAsync(output, primary, header, frame, remote, cancellationToken).ConfigureAwait(false);
-            return;
-        }
+        ReadOnlyMemory<byte> originalQueryFrame = header.OpCode == OpCode.Query ? frame : default;
 
         CommandClassification classification;
         string dbName;
@@ -283,6 +279,10 @@ public sealed partial class SessionLoop
         bool clientRequestedSyncAck = false;
         try
         {
+            if (!originalQueryFrame.IsEmpty)
+            {
+                frame = LegacyCommandCodec.NormalizeQuery(frame.Span);
+            }
             ReadOnlySpan<byte> payload = frame.Span[MessageHeader.Size..];
             OpMsgLayout layout = OpMsgParser.Parse(payload);
             ReadOnlySpan<byte> bodyDoc = payload.Slice(layout.BodyDocumentOffset, layout.BodyDocumentLength);
@@ -309,8 +309,16 @@ public sealed partial class SessionLoop
             // internal.*, ...) passes through so drivers see backend fidelity.
             if (classification.Kind == CommandKind.Hello)
             {
-                await ForwardHelloAndEditOpMsgAsync(
-                    output, primary, frame, header.RequestId, remote, cancellationToken).ConfigureAwait(false);
+                if (!originalQueryFrame.IsEmpty)
+                {
+                    await ForwardHelloAndEditOpQueryAsync(
+                        output, primary, header, originalQueryFrame, remote, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await ForwardHelloAndEditOpMsgAsync(
+                        output, primary, frame, header.RequestId, remote, cancellationToken).ConfigureAwait(false);
+                }
                 return;
             }
 
@@ -319,14 +327,14 @@ public sealed partial class SessionLoop
         }
         catch (FrameParseException ex)
         {
-            await WriteErrorAsync(output, requestId: 0, header.RequestId, ex, cancellationToken).ConfigureAwait(false);
+            await WriteErrorAsync(output, requestId: 0, header.RequestId, ex, cancellationToken, header.OpCode).ConfigureAwait(false);
             LogCommandRejected(_logger, remote, ex.Reason, ex.Message);
             return;
         }
 
         if (route.IsReject)
         {
-            await WriteRouteRejectAsync(output, header.RequestId, route, cancellationToken).ConfigureAwait(false);
+            await WriteRouteRejectAsync(output, header.RequestId, route, cancellationToken, header.OpCode).ConfigureAwait(false);
             LogRouteRejected(_logger, remote, classification.Name, route.RejectReason, route.RejectMessage ?? string.Empty);
             return;
         }
@@ -372,7 +380,12 @@ public sealed partial class SessionLoop
         }
 
         // Forward to upstream (rewritten if sync-ack opt-in, original otherwise).
-        await primary.SendAsync(forwardFrame, cancellationToken).ConfigureAwait(false);
+        ReadOnlyMemory<byte> primaryRequest = originalQueryFrame.IsEmpty
+            ? forwardFrame
+            : clientRequestedSyncAck
+                ? LegacyCommandCodec.RewriteQuery(originalQueryFrame.Span, forwardFrame.Span)
+                : originalQueryFrame;
+        await primary.SendAsync(primaryRequest, cancellationToken).ConfigureAwait(false);
 
         // Read the reply.
         (byte[] replyBuf, int replyLen) = await primary.ReadFrameAsync(_wire.MaxMessageBytes, cancellationToken).ConfigureAwait(false);
@@ -392,6 +405,11 @@ public sealed partial class SessionLoop
                 && (string.Equals(classification.Name, "commitTransaction", StringComparison.Ordinal)
                     || string.Equals(classification.Name, "abortTransaction", StringComparison.Ordinal));
             bool anyMirror = isMirrorableWriteCmd || isMirrorableDdlCmd || isMirrorableTxnCtrl;
+            ReadOnlyMemory<byte> inspectionReply = replyBuf.AsMemory(0, replyLen);
+            if (anyMirror && !originalQueryFrame.IsEmpty)
+            {
+                inspectionReply = LegacyCommandCodec.NormalizeReply(inspectionReply.Span);
+            }
 
             // PLAN.md Phase 4: opt-in sync ack — must inspect + build inline so we can
             // hold the client reply until mirror durability is confirmed. This path is
@@ -399,7 +417,7 @@ public sealed partial class SessionLoop
             // that still pays the BSON-parse cost on the synchronous reply path.
             if (clientRequestedSyncAck && isMirrorableWriteCmd)
             {
-                ReplyVerdict syncVerdict = ReplyInspector.Inspect(replyBuf.AsSpan(0, replyLen));
+                ReplyVerdict syncVerdict = ReplyInspector.Inspect(inspectionReply.Span);
                 if (syncVerdict.Ok)
                 {
                     BsonTimestamp syncOptime = syncVerdict.OperationTime ?? _optimeFabricator.NextOptime();
@@ -455,8 +473,7 @@ public sealed partial class SessionLoop
             // are returned. Reply is typically small (write ack < 1 KB); forward frame
             // is sized by request body. Copy cost is far below the BsonDocument parse
             // we're moving off the synchronous reply path.
-            byte[] replySnapshot = new byte[replyLen];
-            Buffer.BlockCopy(replyBuf, 0, replySnapshot, 0, replyLen);
+            byte[] replySnapshot = inspectionReply.ToArray();
             byte[] forwardSnapshot = forwardFrame.ToArray();
 
             Task prev = tail.Task;
@@ -583,18 +600,10 @@ public sealed partial class SessionLoop
     }
 
     /// <summary>
-    /// Handles legacy OP_QUERY frames the proxy still tolerates. Two shapes are accepted:
-    ///   1. Initial-handshake <c>hello</c>/<c>isMaster</c>/<c>ismaster</c> (MongoDB Handshake
-    ///      spec). The proxy synthesizes an OP_REPLY locally — the backend is never touched.
-    ///   2. SASL conversation commands (<c>saslStart</c>, <c>saslContinue</c>,
-    ///      <c>authenticate</c>). The .NET driver's <c>CommandUsingQueryMessageWireProtocol</c>
-    ///      sends these over OP_QUERY even after wire-version negotiation. The proxy forwards
-    ///      the frame verbatim to the backend and relays the OP_REPLY response back to the
-    ///      client. SASL is connection-scoped and is never mirrored.
-    /// Anything else is rejected and the client is informed via an OP_REPLY error so it can
-    /// give up cleanly.
+    /// Forwards a legacy handshake unchanged and applies the same safety edits as
+    /// the OP_MSG handshake path, preserving OP_REPLY framing for older clients.
     /// </summary>
-    private async Task HandleOpQueryHandshakeAsync(
+    private async Task ForwardHelloAndEditOpQueryAsync(
         Stream output,
         PrimaryConnection primary,
         MessageHeader header,
@@ -602,91 +611,15 @@ public sealed partial class SessionLoop
         System.Net.EndPoint? remote,
         CancellationToken cancellationToken)
     {
-        string commandName;
-        string? saslSupportedMechs;
-        bool isHelloFamily;
-        bool isSaslFamily;
-        try
-        {
-            ReadOnlySpan<byte> payload = frame.Span[MessageHeader.Size..];
-            OpQueryLayout layout = OpQueryParser.Parse(payload);
-
-            if (!layout.FullCollectionName.EndsWith(".$cmd", StringComparison.Ordinal))
-            {
-                throw new FrameParseException(
-                    FrameRejectReason.LegacyOpCode,
-                    MongoErrorCode.FailedToParse,
-                    $"AzDocDBProxy_DualWrt: OP_QUERY only accepted for handshake on *.$cmd (got '{layout.FullCollectionName}')");
-            }
-
-            ReadOnlySpan<byte> body = payload.Slice(layout.QueryDocOffset, layout.QueryDocLength);
-            commandName = BsonPeek.FirstKey(body);
-
-            isHelloFamily =
-                string.Equals(commandName, "hello", StringComparison.OrdinalIgnoreCase)
-                || HandshakeCommands.IsLegacyHello(commandName);
-            isSaslFamily =
-                string.Equals(commandName, "saslStart", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(commandName, "saslContinue", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(commandName, "authenticate", StringComparison.OrdinalIgnoreCase);
-
-            if (!isHelloFamily && !isSaslFamily)
-            {
-                throw new FrameParseException(
-                    FrameRejectReason.LegacyOpCode,
-                    MongoErrorCode.FailedToParse,
-                    $"AzDocDBProxy_DualWrt: OP_QUERY only accepted for hello/isMaster initial handshake or SASL (got command='{commandName}')");
-            }
-
-            saslSupportedMechs = isHelloFamily ? BsonPeek.FindStringField(body, "saslSupportedMechs") : null;
-        }
-        catch (FrameParseException ex)
-        {
-            byte[] errReply = OpReplyFrameBuilder.BuildError(
-                requestId: 0,
-                responseTo: header.RequestId,
-                code: ex.MongoCode,
-                codeName: MongoErrorCode.NameFor(ex.MongoCode),
-                errmsg: ex.Message);
-            try
-            {
-                await output.WriteAsync(errReply, cancellationToken).ConfigureAwait(false);
-            }
-            catch (IOException)
-            {
-                // Client already gone — best-effort reply.
-            }
-            LogFrameRejected(_logger, remote, ex.Reason, ex.Message);
-            return;
-        }
-
-        if (isSaslFamily)
-        {
-            // Forward verbatim; the SCRAM dialog is opaque to the proxy.
-            await primary.SendAsync(frame, cancellationToken).ConfigureAwait(false);
-            (byte[] replyBuf, int replyLen) = await primary.ReadFrameAsync(_wire.MaxMessageBytes, cancellationToken).ConfigureAwait(false);
-            try
-            {
-                await output.WriteAsync(replyBuf.AsMemory(0, replyLen), cancellationToken).ConfigureAwait(false);
-                LogForwarded(_logger, commandName, CommandKind.SaslStart, remote);
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(replyBuf);
-            }
-            return;
-        }
-
         // Pass-through: forward the OP_QUERY hello verbatim to the backend and edit the
         // OP_REPLY it returns. See HelloReplyEditor for the exact edit set.
-        _ = saslSupportedMechs; // preserved from parse for potential future logging; unused in passthrough.
         await primary.SendAsync(frame, cancellationToken).ConfigureAwait(false);
         (byte[] helloReplyBuf, int helloReplyLen) = await primary.ReadFrameAsync(_wire.MaxMessageBytes, cancellationToken).ConfigureAwait(false);
         try
         {
             byte[] edited = HelloReplyEditor.EditOpReply(helloReplyBuf.AsSpan(0, helloReplyLen), header.RequestId);
             await output.WriteAsync(edited, cancellationToken).ConfigureAwait(false);
-            LogForwardedHello(_logger, commandName, remote);
+            LogForwardedHello(_logger, "isMaster/hello", remote);
         }
         finally
         {
@@ -931,7 +864,8 @@ public sealed partial class SessionLoop
                 responseTo: header.RequestId,
                 code: 134,
                 codeName: "WriteConcernFailed",
-                errmsg: "AzDocDBProxy_DualWrt: mirror durability unavailable");
+                errmsg: "AzDocDBProxy_DualWrt: mirror durability unavailable",
+                requestOpCode: header.OpCode);
             await output.WriteAsync(errReply, cancellationToken).ConfigureAwait(false);
             LogSyncAckUnavailable(_logger, remote, classification.Name, envs.Count);
         }
@@ -1077,7 +1011,8 @@ public sealed partial class SessionLoop
         int requestId,
         int responseTo,
         FrameParseException ex,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        OpCode requestOpCode = OpCode.Msg)
     {
         try
         {
@@ -1086,7 +1021,8 @@ public sealed partial class SessionLoop
                 responseTo,
                 ex.MongoCode,
                 MongoErrorCode.NameFor(ex.MongoCode),
-                ex.Message);
+                ex.Message,
+                requestOpCode);
             await output.WriteAsync(reply, cancellationToken).ConfigureAwait(false);
         }
         catch (IOException)
@@ -1121,7 +1057,8 @@ public sealed partial class SessionLoop
         Stream output,
         int responseTo,
         RouteDecision decision,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        OpCode requestOpCode = OpCode.Msg)
     {
         int code = decision.RejectReason.ToMongoCode();
         byte[] reply = ReplyWriter.BuildError(
@@ -1129,7 +1066,8 @@ public sealed partial class SessionLoop
             responseTo,
             code,
             decision.RejectReason.ToCodeName(),
-            decision.RejectMessage ?? string.Empty);
+            decision.RejectMessage ?? string.Empty,
+            requestOpCode);
         await output.WriteAsync(reply, cancellationToken).ConfigureAwait(false);
     }
 

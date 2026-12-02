@@ -12,21 +12,23 @@ public class HelloProbeRequestBuilderTests
     private static BsonDocument ParseRequestBody(byte[] frame)
     {
         MessageHeader header = MessageHeader.Parse(frame.AsSpan(0, MessageHeader.Size));
-        header.OpCode.Should().Be(OpCode.Msg);
+        header.OpCode.Should().Be(OpCode.Query);
         header.ResponseTo.Should().Be(0);
 
         ReadOnlySpan<byte> payload = frame.AsSpan(MessageHeader.Size, header.MessageLength - MessageHeader.Size);
-        OpMsgLayout layout = OpMsgParser.Parse(payload);
-        layout.Flags.Should().Be(0u);
+        OpQueryLayout layout = OpQueryParser.Parse(payload);
+        layout.Flags.Should().Be(0);
+        layout.FullCollectionName.Should().Be("admin.$cmd");
+        layout.NumberToReturn.Should().Be(-1);
 
-        byte[] bodyBytes = payload.Slice(layout.BodyDocumentOffset, layout.BodyDocumentLength).ToArray();
+        byte[] bodyBytes = payload.Slice(layout.QueryDocOffset, layout.QueryDocLength).ToArray();
         using MemoryStream ms = new(bodyBytes);
         using BsonBinaryReader reader = new(ms);
         return BsonSerializer.Deserialize<BsonDocument>(reader);
     }
 
     [Fact]
-    public void Build_emits_legacy_hello_for_MongoDB_36_and_newer()
+    public void Build_emits_legacy_hello_for_MongoDB_32_and_newer()
     {
         byte[] frame = HelloProbeRequestBuilder.Build(requestId: 17, saslSupportedMechs: null);
 
@@ -34,7 +36,7 @@ public class HelloProbeRequestBuilderTests
         body.GetElement(0).Name.Should().Be("isMaster");
         body["isMaster"].ToInt32().Should().Be(1);
         body.Contains("hello").Should().BeFalse();
-        body["$db"].AsString.Should().Be("admin");
+        body.Contains("$db").Should().BeFalse();
         body["helloOk"].AsBoolean.Should().BeTrue();
         body.Contains("saslSupportedMechs").Should().BeFalse();
     }

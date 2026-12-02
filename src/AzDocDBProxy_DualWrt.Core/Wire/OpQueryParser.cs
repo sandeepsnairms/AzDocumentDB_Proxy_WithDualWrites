@@ -13,9 +13,8 @@ namespace AzDocDBProxy_DualWrt.Core.Wire;
 ///   document query              (BSON document)
 ///   [optional] document returnFieldsSelector
 ///
-/// The proxy ignores any trailing returnFieldsSelector; only the query body is needed
-/// to identify the handshake command (per MongoDB Handshake spec, OP_QUERY is only used
-/// for the initial <c>hello</c>/<c>isMaster</c>).
+/// Locates the query document. Command-level validation (including rejecting an
+/// unexpected returnFieldsSelector) is performed by <see cref="LegacyCommandCodec"/>.
 /// </summary>
 public static class OpQueryParser
 {

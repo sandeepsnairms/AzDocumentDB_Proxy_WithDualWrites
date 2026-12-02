@@ -5,7 +5,7 @@ namespace AzDocDBProxy_DualWrt.Backend;
 
 /// <summary>
 /// Default <see cref="IBackendHelloProber"/>: dials a fresh TCP socket via
-/// <see cref="PrimaryConnection"/>, exchanges a single OP_MSG legacy hello, and disposes
+/// <see cref="PrimaryConnection"/>, exchanges a single OP_QUERY legacy hello, and disposes
 /// the connection. Used by <see cref="BackendHealthProbeService"/> on the probe cadence.
 /// </summary>
 public sealed class TcpBackendHelloProber : IBackendHelloProber

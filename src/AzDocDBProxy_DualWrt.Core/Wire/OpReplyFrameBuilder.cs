@@ -7,9 +7,9 @@ namespace AzDocDBProxy_DualWrt.Core.Wire;
 
 /// <summary>
 /// Builds a single-document OP_REPLY frame (header + responseFlags + cursorId + startingFrom +
-/// numberReturned + one BSON document). Used to reply to legacy OP_QUERY initial-handshake
-/// requests (MongoDB Handshake spec): the proxy serves <c>hello</c>/<c>isMaster</c> locally
-/// and the driver switches to OP_MSG for everything after.
+/// numberReturned + one BSON document). Used for legacy OP_QUERY handshake and command
+/// responses. Command errors use a normal single-document reply with <c>ok:0</c>;
+/// query-level failures use <see cref="BuildError"/> and the QueryFailure flag.
 ///
 /// Response flags layout: bit 0 = CursorNotFound, bit 1 = QueryFailure, bit 3 = AwaitCapable.
 /// For successful single-document replies the proxy emits flags=0; for error replies the

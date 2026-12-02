@@ -14,7 +14,7 @@ public sealed record BackendCapabilities
     public const int ProxySupportedMaxWireVersion = 17;
 
     /// <summary>Lowest wire version the proxy itself implements (Fixes.md §2.3).</summary>
-    public const int ProxySupportedMinWireVersion = 6;
+    public const int ProxySupportedMinWireVersion = 4;
 
     /// <summary>Effective <c>maxWireVersion</c> the proxy advertises (Fixes.md §2.3).</summary>
     public required int MaxWireVersion { get; init; }
@@ -53,7 +53,7 @@ public sealed record BackendCapabilities
     public static BackendCapabilities Default { get; } = new()
     {
         MaxWireVersion = 17,
-        MinWireVersion = 6,
+        MinWireVersion = ProxySupportedMinWireVersion,
         SaslSupportedMechs = new[] { "SCRAM-SHA-256", "SCRAM-SHA-1" },
     };
 }

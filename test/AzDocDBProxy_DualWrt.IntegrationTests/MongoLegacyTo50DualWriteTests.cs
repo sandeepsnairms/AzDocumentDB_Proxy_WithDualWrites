@@ -18,29 +18,20 @@ using WorkerProgram = AzDocDBProxy_DualWrt.Worker.Program;
 namespace AzDocDBProxy_DualWrt.IntegrationTests;
 
 [Trait("Category", "Integration")]
-public sealed class Mongo36To50DualWriteTests : IAsyncLifetime, IAsyncDisposable
+public sealed class MongoLegacyTo50DualWriteTests : IAsyncLifetime, IAsyncDisposable
 {
     private readonly ProxyFixture _proxy = new();
     private IContainer? _secondary;
     private IContainer? _azurite;
     private IHost? _worker;
+    private bool _legacyQuery;
 
-    public async Task InitializeAsync()
-    {
-        try
-        {
-            await StartAsync();
-        }
-        catch
-        {
-            await DisposeAsync();
-            throw;
-        }
-    }
+    public Task InitializeAsync() => Task.CompletedTask;
 
-    private async Task StartAsync()
+    private async Task StartAsync(string version)
     {
-        string? primaryUri = Environment.GetEnvironmentVariable("DWP_TEST_MONGO36_URI");
+        string primaryVariable = $"DWP_TEST_MONGO{version.Replace(".", string.Empty, StringComparison.Ordinal)}_URI";
+        string? primaryUri = Environment.GetEnvironmentVariable(primaryVariable);
         string? secondaryUri = Environment.GetEnvironmentVariable("DWP_TEST_MONGO50_URI");
         string? connectionString = Environment.GetEnvironmentVariable("DWP_TEST_BLOB_CONNECTION_STRING");
         bool external = primaryUri is not null || secondaryUri is not null || connectionString is not null;
@@ -49,7 +40,7 @@ public sealed class Mongo36To50DualWriteTests : IAsyncLifetime, IAsyncDisposable
              string.IsNullOrWhiteSpace(connectionString)))
         {
             throw new InvalidOperationException(
-                "Set all three DWP_TEST_MONGO36_URI, DWP_TEST_MONGO50_URI and DWP_TEST_BLOB_CONNECTION_STRING, or none.");
+                $"Set {primaryVariable}, DWP_TEST_MONGO50_URI and DWP_TEST_BLOB_CONNECTION_STRING, or none.");
         }
 
         if (!external)
@@ -78,8 +69,8 @@ public sealed class Mongo36To50DualWriteTests : IAsyncLifetime, IAsyncDisposable
         {
             ["BlobMirror:Enabled"] = "true",
             ["BlobMirror:ConnectionString"] = connectionString,
-            ["BlobMirror:ContainerName"] = $"mongo36-{Guid.NewGuid():N}",
-            ["BlobMirror:ReplicaId"] = "mongo36",
+            ["BlobMirror:ContainerName"] = $"legacy-{Guid.NewGuid():N}",
+            ["BlobMirror:ReplicaId"] = "legacy",
             ["BlobMirror:LaneCount"] = "1",
             ["BlobMirror:BatchSize"] = "1",
             ["BlobMirror:FlushIntervalMs"] = "25",
@@ -87,8 +78,10 @@ public sealed class Mongo36To50DualWriteTests : IAsyncLifetime, IAsyncDisposable
             ["BlobMirror:JanitorIntervalSeconds"] = "1",
             ["BlobMirror:LeaseDurationSeconds"] = "15",
             ["Backends:ProbeIntervalMs"] = "1000",
+            ["Wire:SecondaryWriteConcernEnabled"] = "true",
+            ["Wire:SecondaryWriteConcernTimeoutMs"] = "100",
         };
-        await _proxy.StartAsync(config, mongoImage: "mongo:3.6", backendConnectionString: primaryUri);
+        await _proxy.StartAsync(config, mongoImage: $"mongo:{version}", backendConnectionString: primaryUri);
 
         config["Mongo:Uri"] = secondaryUri;
         HostApplicationBuilder builder = Host.CreateApplicationBuilder([]);
@@ -146,28 +139,72 @@ public sealed class Mongo36To50DualWriteTests : IAsyncLifetime, IAsyncDisposable
         }
     }
 
-    [Fact]
-    public async Task Mongo36_primary_probes_and_mirrors_CRUD_to_Mongo50()
+    [Theory]
+    [InlineData("3.2")]
+    [InlineData("3.4")]
+    public async Task Legacy_primary_works_without_dual_writes(string version)
     {
+        _legacyQuery = true;
+        string variable = $"DWP_TEST_MONGO{version.Replace(".", string.Empty, StringComparison.Ordinal)}_URI";
+        await _proxy.StartAsync(
+            new Dictionary<string, string?> { ["BlobMirror:Enabled"] = "false" },
+            mongoImage: $"mongo:{version}",
+            backendConnectionString: Environment.GetEnvironmentVariable(variable));
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(15));
+        using TcpClient client = new();
+        await client.ConnectAsync("127.0.0.1", _proxy.ProxyPort, timeout.Token);
+        NetworkStream stream = client.GetStream();
+        string database = $"legacy_passthrough_{Guid.NewGuid():N}";
+        await CommandAsync(stream, "admin", new BsonDocument("isMaster", 1), timeout.Token);
+        BsonDocument doc = new("_id", 1);
+        await CommandAsync(stream, database, new BsonDocument
+        {
+            ["insert"] = "docs",
+            ["documents"] = new BsonArray { doc },
+            ["writeConcern"] = new BsonDocument("w", 1),
+        }, timeout.Token);
+        BsonDocument found = await CommandAsync(stream, database, new BsonDocument
+        {
+            ["find"] = "docs",
+            ["filter"] = new BsonDocument("_id", 1),
+        }, timeout.Token);
+        found["cursor"]["firstBatch"].AsBsonArray.Should().Equal(doc);
+    }
+
+    [Theory]
+    [InlineData("3.2", 4, true)]
+    [InlineData("3.4", 5, true)]
+    [InlineData("3.6", 6, true)]
+    [InlineData("3.6", 6, false)]
+    public async Task Primary_probes_and_mirrors_CRUD_to_Mongo50(string version, int wireVersion, bool legacyQuery)
+    {
+        _legacyQuery = legacyQuery;
+        await StartAsync(version);
         using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(90));
         CancellationToken ct = timeout.Token;
+        MongoUrl primaryUrl = new(_proxy.BackendConnectionString);
+        HelloProbeSnapshot primaryProbe = await new TcpBackendHelloProber().ProbeAsync(
+            primaryUrl.Server.Host, primaryUrl.Server.Port, useTls: false, tlsServerName: null,
+            connectTimeout: TimeSpan.FromSeconds(5), saslSupportedMechs: HelloProbeRequestBuilder.DefaultSaslSupportedMechs,
+            maxMessageBytes: 48_000_000, cancellationToken: ct);
+        primaryProbe.MaxWireVersion.Should().Be(wireVersion);
         IBackendCapabilitiesProvider capabilities = _proxy.Services.GetRequiredService<IBackendCapabilitiesProvider>();
-        while (capabilities.Current.MaxWireVersion != 6)
+        while (capabilities.Current.MaxWireVersion != wireVersion)
         {
             await Task.Delay(50, ct);
         }
-        capabilities.Current.MinWireVersion.Should().Be(6);
+        capabilities.Current.MinWireVersion.Should().Be(4);
 
-        // The worker's current driver intentionally does not support a 3.6 primary.
-        // Exercise that side with explicit OP_MSG commands instead of downgrading it.
+        // The worker's current driver does not support these older primaries.
+        // Exercise their negotiated wire protocol without downgrading the worker.
         using TcpClient client = new();
         await client.ConnectAsync("127.0.0.1", _proxy.ProxyPort, ct);
         NetworkStream stream = client.GetStream();
         BsonDocument hello = await CommandAsync(stream, "admin", new BsonDocument("isMaster", 1), ct);
-        hello["minWireVersion"].ToInt32().Should().Be(6);
-        hello["maxWireVersion"].ToInt32().Should().Be(6);
+        hello["minWireVersion"].ToInt32().Should().Be(4);
+        hello["maxWireVersion"].ToInt32().Should().Be(wireVersion);
         BsonDocument primaryBuild = await CommandAsync(stream, "admin", new BsonDocument("buildInfo", 1), ct);
-        primaryBuild["version"].AsString.Should().StartWith("3.6.");
+        primaryBuild["version"].AsString.Should().StartWith(version + ".");
 
         IMongoClient secondaryClient = _worker!.Services.GetRequiredService<IMongoClient>();
         BsonDocument secondaryBuild = await secondaryClient.GetDatabase("admin")
@@ -182,6 +219,20 @@ public sealed class Mongo36To50DualWriteTests : IAsyncLifetime, IAsyncDisposable
         string database = $"cross_version_{Guid.NewGuid():N}";
         IMongoCollection<BsonDocument> target = secondaryClient.GetDatabase(database).GetCollection<BsonDocument>("docs");
 
+        BsonDocument rejected = await CommandAsync(stream, database,
+            new BsonDocument("unsupportedCompatibilityTestCommand", 1), ct, assertSuccess: false);
+        rejected["ok"].ToDouble().Should().Be(0);
+        if (legacyQuery)
+        {
+            BsonDocument unacknowledged = await CommandAsync(stream, database, new BsonDocument
+            {
+                ["insert"] = "docs",
+                ["documents"] = new BsonArray { new BsonDocument("_id", 99) },
+                ["writeConcern"] = new BsonDocument("w", 0),
+            }, ct, assertSuccess: false);
+            unacknowledged["ok"].ToDouble().Should().Be(0);
+        }
+
         BsonDocument[] initial =
         [
             new() { ["_id"] = 1, ["value"] = "initial" },
@@ -194,6 +245,22 @@ public sealed class Mongo36To50DualWriteTests : IAsyncLifetime, IAsyncDisposable
             ["writeConcern"] = new BsonDocument("w", 1),
         }, ct);
         await WaitForDocumentsAsync(stream, target, initial, ct);
+
+        BsonDocument page = await CommandAsync(stream, database, new BsonDocument
+        {
+            ["find"] = "docs",
+            ["filter"] = new BsonDocument(),
+            ["sort"] = new BsonDocument("_id", 1),
+            ["batchSize"] = 1,
+        }, ct);
+        long cursor = page["cursor"]["id"].ToInt64();
+        cursor.Should().NotBe(0);
+        BsonDocument nextPage = await CommandAsync(stream, database, new BsonDocument
+        {
+            ["getMore"] = cursor,
+            ["collection"] = "docs",
+        }, ct);
+        nextPage["cursor"]["nextBatch"].AsBsonArray.Should().Equal(initial[1]);
 
         await CommandAsync(stream, database, new BsonDocument
         {
@@ -237,9 +304,39 @@ public sealed class Mongo36To50DualWriteTests : IAsyncLifetime, IAsyncDisposable
             ["writeConcern"] = new BsonDocument("w", 1),
         }, ct);
         await WaitForDocumentsAsync(stream, target, [replacement], ct);
+
+        BsonDocument partial = await CommandAsync(stream, database, new BsonDocument
+        {
+            ["insert"] = "docs",
+            ["ordered"] = false,
+            ["documents"] = new BsonArray
+            {
+                new BsonDocument { ["_id"] = 1, ["shouldNotMirror"] = true },
+                new BsonDocument { ["_id"] = 3, ["partialSuccess"] = true },
+            },
+            ["writeConcern"] = new BsonDocument("w", 1),
+        }, ct, assertSuccess: false);
+        partial["ok"].ToDouble().Should().Be(1);
+        partial["writeErrors"].AsBsonArray.Should().HaveCount(1);
+        partial["writeErrors"][0]["index"].AsInt32.Should().Be(0);
+        await WaitForDocumentsAsync(stream, target,
+            [replacement, new() { ["_id"] = 3, ["partialSuccess"] = true }], ct);
+
+        // Blob sinks do not complete durability trackers. Preserve the existing
+        // explicit timeout, but ensure the rewritten primary write and legacy error framing work.
+        BsonDocument syncFailure = await CommandAsync(stream, database, new BsonDocument
+        {
+            ["insert"] = "docs",
+            ["documents"] = new BsonArray { new BsonDocument("_id", 4) },
+            ["writeConcern"] = new BsonDocument("w", "secondary"),
+        }, ct, assertSuccess: false);
+        syncFailure["ok"].ToDouble().Should().Be(0);
+        syncFailure["code"].AsInt32.Should().Be(134);
+        await WaitForDocumentsAsync(stream, target,
+            [replacement, new() { ["_id"] = 3, ["partialSuccess"] = true }, new("_id", 4)], ct);
     }
 
-    private static async Task WaitForDocumentsAsync(
+    private async Task WaitForDocumentsAsync(
         NetworkStream stream,
         IMongoCollection<BsonDocument> target,
         BsonDocument[] expected,
@@ -273,26 +370,48 @@ public sealed class Mongo36To50DualWriteTests : IAsyncLifetime, IAsyncDisposable
         actual.Should().Equal(expected);
     }
 
-    private static async Task<BsonDocument> CommandAsync(
-        NetworkStream stream, string database, BsonDocument command, CancellationToken ct)
+    private async Task<BsonDocument> CommandAsync(
+        NetworkStream stream, string database, BsonDocument command, CancellationToken ct, bool assertSuccess = true)
     {
-        command["$db"] = database;
-        byte[] request = OpMsgFrameBuilder.Build(requestId: 1, responseTo: 0, command);
+        byte[] request;
+        if (_legacyQuery)
+        {
+            BsonDocument query = command.Contains("update")
+                ? new BsonDocument { ["$query"] = command, ["$readPreference"] = new BsonDocument("mode", "primary") }
+                : command;
+            request = LegacyCommandCodec.BuildQuery(1, database, query);
+        }
+        else
+        {
+            command["$db"] = database;
+            request = OpMsgFrameBuilder.Build(requestId: 1, responseTo: 0, command);
+        }
         await stream.WriteAsync(request, ct);
         byte[] headerBytes = new byte[MessageHeader.Size];
         await stream.ReadExactlyAsync(headerBytes, ct);
         MessageHeader header = MessageHeader.Parse(headerBytes);
-        header.OpCode.Should().Be(OpCode.Msg);
+        header.OpCode.Should().Be(_legacyQuery ? OpCode.Reply : OpCode.Msg);
         header.ResponseTo.Should().Be(1);
         header.MessageLength.Should().BeInRange(MessageHeader.Size, 48_000_000);
         byte[] payload = new byte[header.MessageLength - MessageHeader.Size];
         await stream.ReadExactlyAsync(payload, ct);
-        OpMsgLayout layout = OpMsgParser.Parse(payload);
-        BsonDocument reply = BsonSerializer.Deserialize<BsonDocument>(
-            payload.AsSpan(layout.BodyDocumentOffset, layout.BodyDocumentLength).ToArray());
-        reply["ok"].ToDouble().Should().Be(1, reply.ToJson());
-        reply.Contains("writeErrors").Should().BeFalse(reply.ToJson());
-        reply.Contains("writeConcernError").Should().BeFalse(reply.ToJson());
+        BsonDocument reply;
+        if (_legacyQuery)
+        {
+            reply = LegacyCommandCodec.ReadReplyBody([.. headerBytes, .. payload]);
+        }
+        else
+        {
+            OpMsgLayout layout = OpMsgParser.Parse(payload);
+            reply = BsonSerializer.Deserialize<BsonDocument>(
+                payload.AsSpan(layout.BodyDocumentOffset, layout.BodyDocumentLength).ToArray());
+        }
+        if (assertSuccess)
+        {
+            reply["ok"].ToDouble().Should().Be(1, reply.ToJson());
+            reply.Contains("writeErrors").Should().BeFalse(reply.ToJson());
+            reply.Contains("writeConcernError").Should().BeFalse(reply.ToJson());
+        }
         return reply;
     }
 }

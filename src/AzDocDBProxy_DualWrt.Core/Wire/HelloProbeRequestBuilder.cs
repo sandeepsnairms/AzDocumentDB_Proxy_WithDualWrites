@@ -3,9 +3,10 @@ using MongoDB.Bson;
 namespace AzDocDBProxy_DualWrt.Core.Wire;
 
 /// <summary>
-/// Builds the OP_MSG <c>hello</c> request the proxy's health probe sends to a backend.
+/// Builds the OP_MSG legacy hello request the proxy's health probe sends to a backend.
 ///
-/// Per Fixes.md §2.2 the probe issues <c>{ hello: 1, $db: "admin", helloOk: true,
+/// The probe uses <c>isMaster</c> so MongoDB 3.6 can answer it as well as newer backends.
+/// It issues <c>{ isMaster: 1, $db: "admin", helloOk: true,
 /// saslSupportedMechs: "&lt;probe value&gt;" }</c> so the backend echoes back its cached
 /// SCRAM mechanisms alongside the wire-version range. The probe runs unauthenticated;
 /// hello is allowed before SCRAM in the wire protocol.
@@ -19,7 +20,7 @@ public static class HelloProbeRequestBuilder
     {
         BsonDocument doc = new()
         {
-            { "hello", 1 },
+            { "isMaster", 1 },
             { "$db", "admin" },
             { "helloOk", true },
         };

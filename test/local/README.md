@@ -124,6 +124,60 @@ manifest satisfies (see [deploy/AKS/k8s/dwp.yaml.tmpl](../../deploy/AKS/k8s/dwp.
 The proxy and worker source code is identical — only the config source (env vars →
 Key Vault refs) and the auth mechanism (dev key → managed identity) change.
 
+## MongoDB 3.6 primary to 5.0 target on Podman
+
+The focused integration test starts a MongoDB 3.6 primary, a MongoDB 5.0 target,
+Azurite, and the real in-process proxy and worker hosts. It checks version negotiation,
+backend probes on both MongoDB versions, and insert/update/replace/delete convergence
+(excluding the target's reserved `__dwp__` metadata). Reads are checked through the
+proxy after each write. No authentication or TLS is configured in this test.
+
+On Windows with a working Podman Docker-compatible API, run from the repository root:
+
+```powershell
+$env:DOCKER_HOST = 'npipe://./pipe/podman-machine-default'
+$env:TESTCONTAINERS_RYUK_DISABLED = 'true'
+dotnet test test\AzDocDBProxy_DualWrt.IntegrationTests\AzDocDBProxy_DualWrt.IntegrationTests.csproj `
+  --filter 'FullyQualifiedName~Mongo36To50DualWriteTests'
+```
+
+Use your machine's actual pipe name (`podman machine inspect`). On other platforms,
+set `DOCKER_HOST` to the appropriate Podman socket. The fixture disposes its containers;
+if the test process is interrupted with Ryuk disabled, remove only its containers.
+
+### Externally provisioned containers
+
+If Podman's API cannot start containers on your machine, provision three **disposable**
+instances yourself, then set **all three** variables below. The test does not create or
+delete external containers. It creates a unique database and blob container per run.
+
+```powershell
+$env:DWP_TEST_MONGO36_URI = 'mongodb://127.0.0.1:27018/?directConnection=true'
+$env:DWP_TEST_MONGO50_URI = 'mongodb://127.0.0.1:27019/?directConnection=true'
+$env:DWP_TEST_BLOB_CONNECTION_STRING = 'DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1;'
+dotnet test test\AzDocDBProxy_DualWrt.IntegrationTests\AzDocDBProxy_DualWrt.IntegrationTests.csproj `
+  --filter 'FullyQualifiedName~Mongo36To50DualWriteTests'
+```
+
+Use `mongo:3.6`, `mongo:5.0`, and `mcr.microsoft.com/azure-storage/azurite`.
+Start Azurite with `azurite-blob --blobHost 0.0.0.0 --skipApiVersionCheck`.
+Remove the variables afterward to return to automatic provisioning.
+
+Environment-specific considerations:
+
+- On a Podman/WSL machine with unavailable cgroup controllers, native `podman run`
+  with `--cgroups=disabled` can be used for these test containers without changing
+  shared machine configuration.
+- The MongoDB 3.6 image is amd64. On ARM64, provide working amd64 emulation.
+  With an existing `/usr/bin/qemu-x86_64-static` on the Podman Linux host, the primary
+  can be launched with a read-only mount of that binary, entrypoint
+  `/qemu-x86_64-static`, and arguments `/usr/bin/mongod --bind_ip_all`.
+- If Windows cannot reach the published WSL loopback ports, forward only the three
+  test ports over SSH to the Podman machine before running the test.
+- Application drivers still need MongoDB 3.6 support and OP_MSG. This test uses
+  explicit wire commands on the primary side because the worker's current .NET
+  driver does not support a 3.6 server; the worker uses that driver against 5.0.
+
 ## Troubleshooting
 
 - **Proxy exits with `address already in use`**: something on your box holds 27017.

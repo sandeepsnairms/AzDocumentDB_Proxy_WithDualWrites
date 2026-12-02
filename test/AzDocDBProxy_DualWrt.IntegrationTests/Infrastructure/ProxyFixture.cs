@@ -6,6 +6,7 @@ using DotNet.Testcontainers.Containers;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using MongoDB.Driver;
 using Xunit;
 
 namespace AzDocDBProxy_DualWrt.IntegrationTests.Infrastructure;
@@ -22,7 +23,7 @@ namespace AzDocDBProxy_DualWrt.IntegrationTests.Infrastructure;
 /// Per-test DDL policy is the default (<see cref="AzDocDBProxy_DualWrt.Core.Config.DdlPolicy.Mirror"/>);
 /// tests that need <c>Reject</c> or <c>PrimaryOnlyWarn</c> allowlist behaviour build
 /// their own fixture via
-/// <see cref="StartAsync(System.Collections.Generic.IDictionary{string, string?})"/>.
+/// <see cref="StartAsync"/>.
 /// </summary>
 public sealed class ProxyFixture : IAsyncLifetime, IAsyncDisposable
 {
@@ -50,20 +51,36 @@ public sealed class ProxyFixture : IAsyncLifetime, IAsyncDisposable
     /// <summary>
     /// Boots the fixture with optional extra <see cref="IConfiguration"/> overrides. Used by
     /// DDL-policy tests that need the allowlist active without affecting other suites.
+    /// An optional image selects older primaries; an external connection string bypasses
+    /// container creation and leaves ownership of that backend with the caller.
     /// </summary>
-    public async Task StartAsync(IDictionary<string, string?>? extraConfig)
+    public async Task StartAsync(
+        IDictionary<string, string?>? extraConfig,
+        string mongoImage = MongoImage,
+        string? backendConnectionString = null)
     {
-        _mongo = new ContainerBuilder()
-            .WithImage(MongoImage)
-            .WithPortBinding(MongoContainerPort, true)
-            .WithWaitStrategy(Wait.ForUnixContainer().UntilPortIsAvailable(MongoContainerPort))
-            .Build();
+        string backendHost;
+        int backendPort;
+        if (backendConnectionString is null)
+        {
+            _mongo = new ContainerBuilder()
+                .WithImage(mongoImage)
+                .WithPortBinding(MongoContainerPort, true)
+                .WithWaitStrategy(Wait.ForUnixContainer().UntilPortIsAvailable(MongoContainerPort))
+                .Build();
 
-        await _mongo.StartAsync().ConfigureAwait(false);
-
-        string backendHost = _mongo.Hostname;
-        int backendPort = _mongo.GetMappedPublicPort(MongoContainerPort);
-        BackendConnectionString = $"mongodb://{backendHost}:{backendPort}/?directConnection=true";
+            await _mongo.StartAsync().ConfigureAwait(false);
+            backendHost = _mongo.Hostname;
+            backendPort = _mongo.GetMappedPublicPort(MongoContainerPort);
+            BackendConnectionString = $"mongodb://{backendHost}:{backendPort}/?directConnection=true";
+        }
+        else
+        {
+            MongoUrl url = new(backendConnectionString);
+            backendHost = url.Server.Host;
+            backendPort = url.Server.Port;
+            BackendConnectionString = backendConnectionString;
+        }
 
         int proxyPort = GetFreeLoopbackPort();
         ProxyPort = proxyPort;

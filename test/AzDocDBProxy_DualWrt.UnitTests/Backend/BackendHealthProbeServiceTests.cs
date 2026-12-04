@@ -66,7 +66,7 @@ public class BackendHealthProbeServiceTests
         StaticBackendCapabilitiesProvider provider = new();
         FakeProber prober = new(primary: new HelloProbeSnapshot(
             MaxWireVersion: 25, // higher than the proxy's max
-            MinWireVersion: 4,  // lower than the proxy's min
+            MinWireVersion: 0,  // lower than the proxy's min
             MaxBsonObjectSize: 16 * 1024 * 1024,
             MaxMessageSizeBytes: 48_000_000,
             MaxWriteBatchSize: 100_000,

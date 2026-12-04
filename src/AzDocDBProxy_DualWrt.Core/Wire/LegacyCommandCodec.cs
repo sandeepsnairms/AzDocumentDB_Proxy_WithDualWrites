@@ -154,7 +154,7 @@ public static class LegacyCommandCodec
         return header;
     }
 
-    private static BsonDocument ReadBson(ReadOnlySpan<byte> bytes)
+    internal static BsonDocument ReadBson(ReadOnlySpan<byte> bytes)
     {
         if (bytes.Length < 5 || BinaryPrimitives.ReadInt32LittleEndian(bytes) != bytes.Length || bytes[^1] != 0)
         {
@@ -164,7 +164,7 @@ public static class LegacyCommandCodec
         {
             return BsonSerializer.Deserialize<BsonDocument>(bytes.ToArray());
         }
-        catch (Exception ex) when (ex is FormatException or EndOfStreamException or BsonSerializationException)
+        catch (Exception ex) when (ex is FormatException or EndOfStreamException or BsonSerializationException or ArgumentException)
         {
             throw Invalid($"legacy command BSON is malformed: {ex.Message}");
         }

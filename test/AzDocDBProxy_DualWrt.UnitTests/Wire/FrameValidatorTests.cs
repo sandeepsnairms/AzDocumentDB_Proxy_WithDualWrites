@@ -35,8 +35,6 @@ public class FrameValidatorTests
     }
 
     [Theory]
-    [InlineData(OpCode.GetMore)]
-    [InlineData(OpCode.KillCursors)]
     [InlineData(OpCode.Insert)]
     [InlineData(OpCode.Update)]
     [InlineData(OpCode.Delete)]
@@ -49,12 +47,15 @@ public class FrameValidatorTests
             .Where(e => e.Reason == FrameRejectReason.LegacyOpCode);
     }
 
-    [Fact]
-    public void Accepts_OpQuery_for_handshake_passthrough()
+    [Theory]
+    [InlineData(OpCode.Query)]
+    [InlineData(OpCode.GetMore)]
+    [InlineData(OpCode.KillCursors)]
+    public void Accepts_legacy_read_headers_for_body_validation(OpCode opCode)
     {
         // OP_QUERY is conditionally accepted at the header level so the session loop can
         // serve the legacy initial-handshake hello/isMaster (MongoDB Handshake spec).
-        MessageHeader header = new(64, 1, 0, OpCode.Query);
+        MessageHeader header = new(64, 1, 0, opCode);
         FluentActions.Invoking(() => FrameValidator.ValidateHeader(header, MaxBytes, allowCompression: false))
             .Should().NotThrow();
     }

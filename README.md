@@ -4,23 +4,43 @@
 
 This MongoDB wire-protocol-compatible proxy that **passes every client connection through to a single configured primary backend** and, **for writes only**, asynchronously mirrors the same operation to a secondary Azure DocumentDB cluster via an **Azure Blob Storage append-log transport**.
 
-Existing MongoDB clients work unchanged: they SCRAM and run reads/writes against the proxy the same way they would against the backend itself. The primary connection is byte-for-byte pass-through (including SCRAM); the secondary lags by a few hundred ms in steady state and never blocks the client.
+Compatible MongoDB clients authenticate and run reads/writes against the proxy the same way they would against the backend itself, subject to the protocol requirements below. The primary connection preserves the client's authentication exchange; the secondary lags by a few hundred ms in steady state and never blocks the client.
 
 ### MongoDB version compatibility
 
-The minimum primary version is **MongoDB 3.2 / wire version 4**:
+The minimum primary version is **MongoDB 2.6 / wire version 2**:
 
-- **MongoDB 3.2 and 3.4:** use acknowledged commands over `OP_QUERY` on
-  `<database>.$cmd`. Reads must use `find`, `getMore`, and `killCursors` commands.
+- **MongoDB 2.6 and 3.0:** use acknowledged write commands (`insert`, `update`,
+  `delete`) over `OP_QUERY` on `<database>.$cmd`. Reads use collection `OP_QUERY`,
+  `OP_GET_MORE`, and `OP_KILL_CURSORS`; these servers predate the `find`/`getMore`
+  command protocol. Read requests, projections, cursor IDs, and `OP_REPLY` batches
+  pass through unchanged. `OP_KILL_CURSORS` is forwarded without waiting for a reply.
+- **MongoDB 3.2 and 3.4:** use acknowledged commands over `OP_QUERY`; reads may
+  use either legacy read opcodes or `find`, `getMore`, and `killCursors` commands.
   The proxy preserves `OP_REPLY` responses and normalizes commands internally to
   reuse the same classification, write extraction, and mirror pipeline.
 - **MongoDB 3.6 and newer:** both command-style `OP_QUERY` and `OP_MSG` are accepted,
-  subject to the backend's own protocol support.
+  subject to the backend's own protocol support. Newer servers that have removed
+  legacy operations require `OP_MSG`; the proxy does not translate read protocols.
 - Probes use `isMaster` over `OP_QUERY`, including on newer backends.
-- Raw collection `OP_QUERY`, `OP_GET_MORE`, `OP_KILL_CURSORS`, and
-  `OP_INSERT`/`OP_UPDATE`/`OP_DELETE` are not implemented. Exhaust/streaming query
-  modes, command projections, and unacknowledged writes (`w:0`) are rejected.
-  These limits also apply when mirroring is disabled.
+- Raw **write** opcodes `OP_INSERT`/`OP_UPDATE`/`OP_DELETE` remain unsupported.
+  Exhaust/streaming query modes, command projections, and unacknowledged writes
+  (`w:0`) are rejected. These limits also apply when mirroring is disabled.
+
+For example, with the application's database selected:
+
+```javascript
+db.runCommand({
+    insert: "orders",
+    documents: [{ _id: 1, item: "book" }],
+    writeConcern: { w: 1 }
+})
+```
+
+Normal collection APIs can also work if the driver sends acknowledged write
+commands internally. An old driver using raw `OP_INSERT` will not work, even
+against a supported primary version. `w:1` acknowledges the primary write only,
+not completion of the asynchronous mirror.
 
 The application driver must support the primary's version and command protocol.
 The proxy does not make a modern driver compatible with an older server.
@@ -28,16 +48,69 @@ The repository's MongoDB.Driver 3.5.0 connects the worker to the mirror target,
 not to the older primary. Missing primary `operationTime` values use the existing
 proxy-generated timestamp/idempotency path.
 
-The cross-version integration matrix covers unauthenticated MongoDB **3.2, 3.4,
-and 3.6 primaries with a 5.0 mirror target**, including probes, primary reads,
-cursors, inserts, updates, replacements, deletes, partial write errors, and
-protocol-correct errors through the real Blob transport and worker. Separate
-3.2/3.4 cases verify reads and writes with mirroring disabled. The tests use
-explicit wire commands; they do not certify all application drivers or TLS/auth
-configurations. Standard acknowledged writes use `w:1` and mirror asynchronously.
+The cross-version integration matrix covers both authenticated and unauthenticated MongoDB **2.6, 3.0,
+3.2, 3.4, 3.6, 5.0, 7.x, and 8.0 primaries with a 5.0 mirror target**, including
+probes, primary reads, cursors, inserts, updates, replacements, deletes, partial
+write errors, and protocol-correct errors through the real Blob transport and
+worker. Legacy cursor reads are covered through 5.0, including cursor-not-found
+and exhaust rejection; 3.6 is tested with both command transports. Separate
+2.6/3.0/3.2/3.4 cases verify reads and writes with mirroring disabled. The tests
+use explicit wire requests; they do not certify every application driver,
+MongoDB feature, intermediate release, or authentication configuration. The advertised
+maximum wire version remains 17, including on newer primaries. Mirror targets
+newer than 5.0 require compatible worker-driver and operation support and are
+not certified by this matrix.
+
+The **9 authenticated dual-write cases** enable server authorization on both
+ends and verify CRUD convergence through the real Blob transport and worker:
+
+| Primary version | Client-to-primary authentication through proxy | Worker-to-5.0 target authentication |
+|---|---|---|
+| 2.6 | MONGODB-CR | SCRAM-SHA-256 |
+| 3.0, 3.2, 3.4, 3.6 | SCRAM-SHA-1 | SCRAM-SHA-256 |
+| 5.0, 7.x, 8.0 | SCRAM-SHA-256 | SCRAM-SHA-256 |
+
+MongoDB 3.6 authentication is tested over both command transports. Missing
+credentials must produce an unauthorized-write error; incorrect passwords must
+fail authentication on both primary and target. The proxy preserves the
+client's primary authentication exchange; the worker uses separate target
+credentials. Test accounts are temporary administrative users with generated
+ASCII passwords, not a least-privilege role validation. These nine cases do not
+enable TLS; the additional TLS coverage is described below. Certificate-based
+and other unlisted authentication mechanisms remain untested.
+
 The optional `w:"secondary"` path still reports durability unavailable with the
 current Blob sink, which does not complete durability trackers.
-See the [local testing instructions](test/local/README.md#mongodb-32-34-and-36-primaries-to-a-50-target-on-podman).
+See the [local testing instructions](test/local/README.md#mongodb-26-and-newer-primaries-to-a-50-target-on-podman).
+
+#### TLS coverage and deployment limits
+
+Authenticated TLS tests exercise **proxy-to-primary** and **worker-to-5.0-target**
+connections, including probes, reads/cursors, CRUD mirror convergence, partial
+write failures, and bad credentials. Server certificates are CA- and
+hostname-validated; incorrect hostnames are rejected. Two TLS unit tests also
+cover encrypted frame forwarding and rejection of an untrusted certificate.
+
+| Primary version | Authenticated TLS result on the isolated Linux test host |
+|---|---|
+| 3.6 (both command transports), 5.0, 7.x, 8.0 | 5 cases passed with the default cipher policy |
+| 3.0, 3.2, 3.4 | 3 cases passed only with an explicitly opted-in legacy cipher profile |
+| 2.6 | Not verified: the available 2.6.12 build has no SSL support |
+
+The tested stock 3.0-3.4 servers had no cipher in common with the default .NET
+Linux policy. A separate, isolated OpenSSL profile allowed TLS 1.2 RSA/AES-GCM
+ciphers while retaining CA/hostname validation and disallowing TLS below 1.2.
+Static RSA key exchange does not provide forward secrecy: this conditional
+result is **not** blanket compatibility with modern production TLS policies.
+Production defaults were not changed and there is no automatic insecure fallback.
+Negotiated test connections were checked for TLS 1.2 or 1.3. Trust was installed
+only in disposable test containers, not the host trust store.
+
+**Client-to-proxy TLS is not implemented by the native TCP listener.** A
+deployment requiring encrypted client connections needs a separately configured
+TLS terminator; that termination layer was not tested here. These tests are not
+end-to-end client-to-database TLS or mutual-TLS/X.509 authentication certification.
+See [TLS test setup](test/local/README.md#authenticated-tls-matrix).
 
 ## Use case
 
@@ -49,6 +122,100 @@ Online migration / dual-write scenarios where you want to:
 The proxy is connectionless from the client's perspective — they connect to the proxy's TCP endpoint as if it were MongoDB itself. Reads are served from the primary (so read-after-write is naturally consistent).
 
 For a phased fleet-cutover walkthrough (hundreds of apps migrated to Azure DocumentDB with no coordinated downtime), see the [online migration scenario](docs/online-migration-scenario.md).
+
+## Online migration when the source has no change streams
+
+For example, an application uses **MongoDB 2.6, 3.0, 3.2 or 3.4**, which has no change
+streams, and a modern migration tool cannot connect directly with its current
+driver. Two complementary proxies can enable a **baseline-copy plus delta-sync**
+workflow into Azure DocumentDB without requiring change streams on the source:
+
+- **This dual-write proxy (DWP)** stays on the application's read/write path.
+  Reads go only to the legacy primary; acknowledged successful writes are
+  asynchronously mirrored through Blob Storage and the worker to a separate,
+  newer MongoDB server.
+- **[MongoProxyForLegacyVersion](https://github.com/sandeepsnairms/MongoProxyForLegacyVersion#online-migration-baseline-copy-plus-a-separate-delta-job)**
+  is a read-only compatibility bridge. It lets the migration tool read the legacy
+  source for the baseline copy; it does **not** provide change streams or capture
+  application writes.
+
+![Online migration without source change streams using a dual-write proxy, read-only baseline proxy, and change-stream-capable mirror](media/OnlineMigrationWithoutSourceChangeStreams.png)
+
+The repeated database icons represent the same source, mirror and destination
+across lanes. The asynchronous Blob-log path originates at **DWP**, not at the
+source database. Both migration jobs read from their respective source endpoints
+and write directly to Azure DocumentDB; read-request arrows are not data-copy paths.
+
+The newer mirror supplies the change-stream endpoint that the source lacks:
+
+| Path | Role |
+|---|---|
+| Application -> DWP -> legacy source | Normal synchronous reads/writes; the source remains authoritative during migration. |
+| DWP -> Blob log -> worker -> newer MongoDB mirror | Asynchronous replication of supported application writes. |
+| Baseline job -> read-only compatibility proxy -> legacy source | Read existing data and write the baseline directly to Azure DocumentDB. |
+| Delta job -> newer MongoDB mirror's change stream | Read captured changes and apply them to the same Azure DocumentDB destination. |
+
+Here, **mirror** means an independent migration staging database, not a secondary
+member of the legacy source's replica set. Use a worker-compatible target such as
+MongoDB 5.0, configured as a replica set (or another topology supported by the
+migration tool) with change streams enabled and verified. A standalone MongoDB
+5.0 server, as used in the CRUD compatibility tests above, is not sufficient for
+this change-stream role.
+
+### Suggested sequence
+
+1. **Prepare and initialize the mirror.** Provision collections/indexes and a
+   complete source baseline on the newer mirror, with a coordinated bootstrap
+   boundary that does not lose intervening writes. Neither proxy implements this
+   bootstrap. An empty mirror is not enough: a non-upsert update to an existing
+   source document can fail with `target_missing`, and deleting an absent mirror
+   document produces no delete event. If initialization requires a write pause,
+   account for that window rather than claiming zero downtime.
+2. **Route every application writer through DWP.** Keep the legacy source as
+   primary and enable forward mirroring to the newer server. Verify inserts,
+   updates, replacements and deletes, including operations on pre-existing
+   documents. Prevent direct source writes and account separately for server-side
+   changes such as TTL expiry; DWP is not an oplog reader and cannot capture writes
+   it does not observe.
+3. **Establish delta capture before starting the destination baseline.** Retain
+   the newer mirror's change-stream resume token/checkpoint and enough history
+   for the entire copy and catch-up period. This checkpoint belongs to the mirror,
+   not the legacy source. Start capture early; do not wait for the copy to finish.
+4. **Copy the baseline while the application stays live.** Run the migration
+   tool's baseline-only phase through the read-only compatibility proxy, writing
+   directly to Azure DocumentDB. Check the tool's discovery and partitioning
+   queries against that project's
+   [command inventory](https://github.com/sandeepsnairms/MongoProxyForLegacyVersion/blob/main/Proxy-Command-Inventory.md).
+   Use the updated read-only compatibility proxy build with **MongoDB 2.6+
+   source support**. Verify the selected build's source topology, authentication
+   and query support for the migration tool; version support alone does not
+   certify the complete migration workflow.
+5. **Catch up from the retained checkpoint.** Use the tool's delta/CDC mode
+   against the newer mirror, not a fresh copy that clears the destination. The
+   tool must reconcile overlap with the live baseline, duplicate events, ordering
+   and deletes. Do not blindly replay non-idempotent updates over a newer baseline.
+   The mirror's current documents alone are not a complete change history.
+6. **Quiesce, drain, validate, then cut over.** Pause application writes and drain
+   both the proxy's upload buffers and the Blob/worker backlog. Wait for delta
+   synchronization to reach that final boundary, resolve all apply failures, and
+   compare data, not just counts, before moving the application to DocumentDB.
+   Provision target identities/indexes and verify the application's target driver,
+   authentication and TLS compatibility before resuming writes.
+
+**Correctness and scope:** this is a composed migration design, not an automated
+or end-to-end-certified migration feature. The migration tool must support a
+baseline from one endpoint and checkpointed deltas from another. DWP's mirror is
+best-effort asynchronous: `w:1` acknowledges only the source write, not durable
+capture or mirror convergence; a crash before upload can leave a gap, and terminal
+apply failures currently log and advance. Plan reconciliation/recovery and block
+cutover on unexplained differences. Neither proxy migrates DDL/users, and DWP
+does not provide cross-document transaction atomicity on the mirror.
+
+Unlike the fleet-cutover workflow below, **do not assume reverse mirroring back
+to a legacy source is available**: the worker's modern driver has its own target
+version requirements. Plan rollback separately, including writes accepted after
+cutover. The two proxies, mirror initialization, change-stream retention and
+migration jobs must be configured and validated together for the chosen workload.
 
 ## Zero-downtime migration
 
@@ -71,7 +238,7 @@ See the **[online migration scenario](docs/online-migration-scenario.md)** for t
 
 ### Pipeline stages
 
-1. **Client → Proxy** — TCP connection lands on one proxy replica via the L4 ingress. The replica's `SessionLoop` reads OP_MSG or command-style OP_QUERY frames serially and forwards each to the primary backend over the original SCRAM-authenticated connection.
+1. **Client → Proxy** — TCP connection lands on one proxy replica via the L4 ingress. The replica's `SessionLoop` reads OP_MSG, command-style OP_QUERY, or supported legacy read frames serially and forwards each to the primary backend over the original authenticated connection.
 2. **Primary write (synchronous)** — Proxy awaits primary's ack and returns it to the client. Mirror semantics do not affect this latency.
 3. **Mirror enqueue (async, fire-and-forget)** — On a successful write, the proxy extracts `_id`, hashes it (`xxHash32(_id) mod K`) to a `SessionId`, hashes the `SessionId` to a lane, and pushes a `MirrorEnvelope` into `BlobMirrorSink`'s in-process channel.
 4. **Blob upload pump** — `BlobMirrorSink`'s background pump drains the channel in batches and appends each batch as a new blob under `RR<replicaId>/lane-<n>/<timestamp>-<seq>.bin`. Each replica writes only under its own `RR<replicaId>` folder; no cross-replica contention.
@@ -139,7 +306,7 @@ Keep the field while any mirror lane is still active — it is load-bearing for 
 | Module | Responsibility |
 |---|---|
 | `Listener/TcpListenerService` | Accepts TCP connections on `0.0.0.0:27017`, spawns one `SessionLoop` per client. |
-| `Session/SessionLoop` | Reads OP_MSG / command-style OP_QUERY frames, forwards to primary, awaits ack, emits mirror envelope on success. |
+| `Session/SessionLoop` | Forwards commands and legacy reads to primary; acknowledged successful writes emit mirror envelopes. |
 | `Backend/PrimaryConnection` | TLS-wrapped MongoDB connection to the primary, opaque-byte forwarding. |
 | `Mirror/BlobSpillJournal` | Append-blob overflow buffer (legacy tier — the blob-log sink is itself durable, so this is idle in the current path). |
 | `Mirror/FileSpillJournal` | Local-file overflow buffer (dev fallback). |

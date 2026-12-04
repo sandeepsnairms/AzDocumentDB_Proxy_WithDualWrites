@@ -279,6 +279,45 @@ public sealed partial class SessionLoop
         bool clientRequestedSyncAck = false;
         try
         {
+            bool legacyRead = header.OpCode is OpCode.GetMore or OpCode.KillCursors ||
+                (header.OpCode == OpCode.Query &&
+                 !OpQueryParser.Parse(frame.Span[MessageHeader.Size..]).FullCollectionName
+                     .EndsWith(".$cmd", StringComparison.Ordinal));
+            if (legacyRead)
+            {
+                try
+                {
+                    LegacyReadValidator.Validate(frame.Span);
+                }
+                catch (FrameParseException ex)
+                {
+                    LogCommandRejected(_logger, remote, ex.Reason, ex.Message);
+                    if (header.OpCode == OpCode.KillCursors)
+                    {
+                        // This opcode has no reply; close rather than desynchronize the client.
+                        throw new IOException(ex.Message, ex);
+                    }
+                    await output.WriteAsync(OpReplyFrameBuilder.BuildError(
+                        0, header.RequestId, ex.MongoCode, "FailedToParse", ex.Message),
+                        cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+                await primary.SendAsync(frame, cancellationToken).ConfigureAwait(false);
+                if (header.OpCode != OpCode.KillCursors)
+                {
+                    (byte[] readReply, int readLength) = await primary.ReadFrameAsync(
+                        _wire.MaxMessageBytes, cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        await output.WriteAsync(readReply.AsMemory(0, readLength), cancellationToken).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        ArrayPool<byte>.Shared.Return(readReply);
+                    }
+                }
+                return;
+            }
             if (!originalQueryFrame.IsEmpty)
             {
                 frame = LegacyCommandCodec.NormalizeQuery(frame.Span);

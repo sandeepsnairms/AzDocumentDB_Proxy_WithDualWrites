@@ -176,8 +176,9 @@ public class MirrorEnvelopeBuilderTxnTests
         int distinctBuckets = envs.Select(e => e.SessionId).Distinct().Count();
         distinctBuckets.Should().BeGreaterThan(50,
             "distinct business keys must fan out, not collapse onto <no-id>");
-        envs.Should().NotContain(e => e.SessionId == SessionBucketing.BucketFor(null, buckets),
-            "no envelope should land on the <no-id> collapse bucket");
+        envs.Select(e => e.SessionId).Should().Equal(
+            docs.Select(d => SessionBucketing.BucketForDocumentKey(d.DocumentKey, buckets)),
+            "each business key must use its own hash, which may collide with the fallback bucket");
     }
 
     [Fact]

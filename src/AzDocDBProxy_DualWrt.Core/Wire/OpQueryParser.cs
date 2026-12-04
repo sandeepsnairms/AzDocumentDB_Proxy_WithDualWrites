@@ -14,7 +14,8 @@ namespace AzDocDBProxy_DualWrt.Core.Wire;
 ///   [optional] document returnFieldsSelector
 ///
 /// Locates the query document. Command-level validation (including rejecting an
-/// unexpected returnFieldsSelector) is performed by <see cref="LegacyCommandCodec"/>.
+/// unexpected returnFieldsSelector) is performed by <see cref="LegacyCommandCodec"/>;
+/// collection reads and their optional projections use <see cref="LegacyReadValidator"/>.
 /// </summary>
 public static class OpQueryParser
 {

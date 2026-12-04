@@ -5,7 +5,7 @@ namespace AzDocDBProxy_DualWrt.Core.Wire;
 /// <summary>
 /// Builds the OP_QUERY legacy hello request the proxy's health probe sends to a backend.
 ///
-/// The probe uses <c>isMaster</c> over OP_QUERY so MongoDB 3.2 and newer can answer it.
+/// The probe uses <c>isMaster</c> over OP_QUERY so MongoDB 2.6 and newer can answer it.
 /// It issues <c>{ isMaster: 1, helloOk: true,
 /// saslSupportedMechs: "&lt;probe value&gt;" }</c> so the backend echoes back its cached
 /// SCRAM mechanisms alongside the wire-version range. The probe runs unauthenticated;

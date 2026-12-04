@@ -33,8 +33,9 @@ public static class FrameValidator
                 return;
 
             case OpCode.Query:
-                // The session loop accepts command namespaces only; collection queries
-                // and streaming modes are not supported.
+            case OpCode.GetMore:
+            case OpCode.KillCursors:
+                // The session loop validates legacy command/read bodies and rejects exhaust.
                 return;
 
             case OpCode.Reply when allowOpReply:
@@ -51,8 +52,6 @@ public static class FrameValidator
                     MongoErrorCode.FailedToParse,
                     "AzDocDBProxy_DualWrt: OP_COMPRESSED not supported (wire.allow_compression=false)");
 
-            case OpCode.GetMore:
-            case OpCode.KillCursors:
             case OpCode.Update:
             case OpCode.Insert:
             case OpCode.Delete:
